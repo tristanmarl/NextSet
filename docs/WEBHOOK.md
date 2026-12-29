@@ -39,8 +39,13 @@ The watch shows only the host name of the address, never the rest.
 [liftosaur2garmin](https://github.com/Zettt/liftosaur2garmin) is an independent project. Its Instant
 Sync address makes it read your latest Liftosaur workouts and create the Garmin activity.
 
-- Enter the Instant Sync address with `https://` and add `&limit=4`, so that workouts uploaded
-  together are all picked up.
+- Enter the Instant Sync address with `https://`. Its dashboard may show it with `http://`, which
+  does not work on a watch.
+- Without a limit it syncs only your latest workout. With `&limit=4` at the end of the address it
+  syncs the last four, so that workouts NextSet uploaded together are all picked up.
+- **Do not add `&limit=4` at first.** liftosaur2garmin shows workouts that NextSet has already saved
+  to Garmin Connect as "Not on Garmin", so it could upload up to three older ones a second time. Add
+  it only when liftosaur2garmin shows your last four workouts as synced.
 - Today this address contains your **Liftosaur API key**, which gives full access to your Liftosaur
   account. Enter it only for a server you trust.
 - Turn **Save Garmin activity** off, otherwise you get two activities for each workout.
