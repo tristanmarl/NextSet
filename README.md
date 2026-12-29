@@ -112,4 +112,4 @@ Bug reports, watch reports and pull requests are welcome. See [CONTRIBUTING.md](
 
 ## License
 
-[MIT](LICENSE) © 2026 Tristan Marl
+[GNU AGPL v3.0](LICENSE) © 2026 Tristan Marl
