@@ -60,6 +60,30 @@ module TextWrap {
         return lines;
     }
 
+    // A one-line notice that may need a second line: itself when it fits firstWidth, else split at
+    // its " · " (dropped), else wrapped by words. secondWidth is what the line below can take.
+    function notice(value as String, measure as Object, firstWidth as Numeric,
+                    secondWidth as Numeric) as Array {
+        var m = measure as DcMeasure;
+        if (m.width(value) <= firstWidth) {
+            return [value];
+        }
+        var separator = " · ";
+        var at = value.find(separator);
+        if (at != null) {
+            var first = value.substring(0, at as Number);
+            var second = value.substring((at as Number) + separator.length(), value.length());
+            if (m.width(first) <= firstWidth && m.width(second) <= secondWidth) {
+                return [first, second];
+            }
+        }
+        var lines = breakLines(value, measure, firstWidth);
+        if (lines.size() == 2 && m.width(lines[1] as String) <= secondWidth) {
+            return lines;
+        }
+        return breakLines(value, measure, firstWidth < secondWidth ? firstWidth : secondWidth);
+    }
+
     // First visible line for a scroll step, clamped so the last page stays full.
     function clampTop(top as Number, lineCount as Number, visible as Number) as Number {
         var maxTop = lineCount - visible;

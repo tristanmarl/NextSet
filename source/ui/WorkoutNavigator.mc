@@ -21,23 +21,6 @@ module Navigator {
             WatchUi.SLIDE_UP);
     }
 
-    // After skipping: when nothing is left to do and a set is logged, offer to save the workout.
-    function promptIfWorkoutDone() as Void {
-        var session = getApp().controller().session();
-        if (session == null) {
-            return;
-        }
-        var exercises = (session as Dictionary)["exercises"] as Array;
-        for (var i = 0; i < exercises.size(); i++) {
-            if (SessionLogic.nextSlot(exercises[i] as Dictionary) >= 0) {
-                return;
-            }
-        }
-        if (SessionLogic.totals(session as Dictionary)["done"] > 0) {
-            review();
-        }
-    }
-
     function activityResultActions() as Void {
         var menu = new WatchUi.Menu2({:title=>"Workout saved"});
         if (getApp().controller().canRetryActivitySave()) {

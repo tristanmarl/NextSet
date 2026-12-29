@@ -2,6 +2,7 @@ import Toybox.Application;
 import Toybox.Attention;
 import Toybox.Graphics;
 import Toybox.Lang;
+import Toybox.Math;
 import Toybox.System;
 import Toybox.Time;
 import Toybox.Timer;
@@ -9,7 +10,9 @@ import Toybox.WatchUi;
 
 class HomeView extends WatchUi.View {
     private var _routineIndex as Number = 0;
-    private var _routines as Array = [];
+    // The controller's day list (id, name, week, dayInWeek, empty): Home never holds routines,
+    // which must be freeable while a sync runs.
+    private var _days as Array = [];
 
     public function initialize() {
         View.initialize();
@@ -22,18 +25,18 @@ class HomeView extends WatchUi.View {
 
     private function refreshRoutines() as Void {
         var controller = getApp().controller();
-        var selected = _routineIndex >= 0 && _routineIndex < _routines.size() ?
-            _routines[_routineIndex] as Dictionary : null;
+        var selected = _routineIndex >= 0 && _routineIndex < _days.size() ?
+            _days[_routineIndex] as Dictionary : null;
         var selectedWeek = selected != null ? selected["week"] : null;
         var selectedDay = selected != null ? selected["dayInWeek"] : null;
-        _routines = controller.routineTemplates();
-        if (_routines.size() == 0) {
+        _days = controller.routineDays();
+        if (_days.size() == 0) {
             _routineIndex = -1;
         } else {
             _routineIndex = -1;
             if (selectedWeek instanceof Number && selectedDay instanceof Number) {
-                for (var i = 0; i < _routines.size(); i++) {
-                    var routine = _routines[i] as Dictionary;
+                for (var i = 0; i < _days.size(); i++) {
+                    var routine = _days[i] as Dictionary;
                     if (routine["week"] == selectedWeek && routine["dayInWeek"] == selectedDay) {
                         _routineIndex = i;
                         break;
@@ -42,8 +45,8 @@ class HomeView extends WatchUi.View {
             }
             if (_routineIndex < 0) {
                 var nextId = controller.nextRoutineId();
-                for (var i = 0; i < _routines.size(); i++) {
-                    if (Model.sameString((_routines[i] as Dictionary)["id"], nextId)) {
+                for (var i = 0; i < _days.size(); i++) {
+                    if (Model.sameString((_days[i] as Dictionary)["id"], nextId)) {
                         _routineIndex = i;
                         break;
                     }
@@ -62,8 +65,8 @@ class HomeView extends WatchUi.View {
         var controller = getApp().controller();
         var notice = getHomeNotice();
         var active = controller.hasActiveSession();
-        var routine = !active && _routineIndex >= 0 && _routineIndex < _routines.size() ?
-            _routines[_routineIndex] as Dictionary : null;
+        var routine = !active && _routineIndex >= 0 && _routineIndex < _days.size() ?
+            _days[_routineIndex] as Dictionary : null;
         // Day name on top, then its state; first-run hints only while nothing is set up.
         var h = dc.getHeight();
         var title = null;
@@ -80,7 +83,7 @@ class HomeView extends WatchUi.View {
             if (Model.sameString(routine["id"], controller.nextRoutineId())) {
                 tag = "Next";
             }
-            if ((routine["entries"] as Array).size() == 0) {
+            if (routine["empty"] == true) {
                 hint = "START: Add an exercise";
             }
         } else {
@@ -94,20 +97,52 @@ class HomeView extends WatchUi.View {
             dc.drawText(dc.getWidth() / 2, h * 56 / 100, Graphics.FONT_SMALL, tag as String,
                 Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         }
+        // "No Liftosaur key" is already the title: the START hint goes below it.
+        if (Model.sameString(notice, title)) {
+            notice = null;
+        }
         var bottom = notice != null ? notice : hint;
         if (bottom != null) {
             dc.setColor(notice != null && controller.errorCode() != Err.NONE ? Graphics.COLOR_RED :
                 Graphics.COLOR_LT_GRAY, Graphics.COLOR_BLACK);
-            dc.drawText(dc.getWidth() / 2, h * 74 / 100, UiFormat.captionFont(), bottom as String,
-                Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            drawBottom(dc, bottom as String, routine != null && _days.size() > 1);
         }
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
         // Keys are marked with drawn icons: START = open/resume, UP/DOWN = pick a day, hold UP = menu.
         Icons.startMarker(dc, "play");
-        if (routine != null && _routines.size() > 1) {
+        if (routine != null && _days.size() > 1) {
             Icons.browseMarkers(dc);
         }
         Icons.menuMarker(dc);
+    }
+
+    // The bottom text at 74 %: a second line below it when it is wider than the room between
+    // the browse arrows (or, without them, the round screen); never cut.
+    private function drawBottom(dc as Dc, text as String, arrows as Boolean) as Void {
+        var font = UiFormat.captionFont();
+        var y = dc.getHeight() * 74 / 100;
+        var rowHeight = dc.getFontHeight(font);
+        var first = bottomWidth(dc, y, rowHeight, arrows);
+        var lines = TextWrap.notice(text, new DcMeasure(dc, font), first,
+            bottomWidth(dc, y + rowHeight, rowHeight, arrows));
+        for (var i = 0; i < lines.size(); i++) {
+            dc.drawText(dc.getWidth() / 2, y + i * rowHeight, font, lines[i] as String,
+                Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        }
+    }
+
+    // Width for a text line centred at y: the chord where its glyphs end (about a quarter of the
+    // font box below the centre) with a margin, and no more than the room between the arrows.
+    private function bottomWidth(dc as Dc, y as Number, rowHeight as Number,
+                                 arrows as Boolean) as Number {
+        var radius = (dc.getWidth() < dc.getHeight() ? dc.getWidth() : dc.getHeight()) / 2;
+        var dy = (y - dc.getHeight() / 2).abs() + rowHeight / 4;
+        var rest = radius * radius - dy * dy;
+        var width = rest <= 0 ? 0 : 2 * Math.sqrt(rest).toNumber() - 8;
+        if (arrows && Icons.browseClearWidth(dc) < width) {
+            width = Icons.browseClearWidth(dc);
+        }
+        return width;
     }
 
     private function getHomeNotice() as String? {
@@ -118,7 +153,7 @@ class HomeView extends WatchUi.View {
             return activity;
         }
         var short = code == Err.ROUTINE_SYNC_REQUEST_FAILED ? controller.syncFailedNotice() :
-            Err.shortMessage(code);
+            (code == Err.WEBHOOK_FAILED ? controller.webhookFailedNotice() : Err.shortMessage(code));
         if (short != null) {
             return short;
         }
@@ -133,7 +168,7 @@ class HomeView extends WatchUi.View {
     }
 
     public function moveRoutine(direction as Number) as Void {
-        var count = _routines.size();
+        var count = _days.size();
         if (count > 0) {
             _routineIndex = (_routineIndex + direction + count) % count;
             WatchUi.requestUpdate();
@@ -141,8 +176,8 @@ class HomeView extends WatchUi.View {
     }
 
     public function selectedTemplateId() as String? {
-        return _routineIndex >= 0 && _routineIndex < _routines.size() ?
-            (_routines[_routineIndex] as Dictionary)["id"] as String : null;
+        return _routineIndex >= 0 && _routineIndex < _days.size() ?
+            (_days[_routineIndex] as Dictionary)["id"] as String : null;
     }
 }
 

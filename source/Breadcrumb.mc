@@ -28,6 +28,12 @@ module Breadcrumb {
     const STEP_FIT_SAVE = 11;
     const STEP_HISTORY = 12;
 
+    // What must not start by itself after a crash (see hold).
+    const HOLD_NONE = 0;
+    const HOLD_SYNC = 1;
+    const HOLD_UPLOAD = 2;
+    const HOLD_FINALIZE = 3;
+
     // Day being requested; set in memory only (no storage) when a day request goes out.
     var week = 0;
     var day = 0;
@@ -147,6 +153,26 @@ module Breadcrumb {
         } catch (error) {
         }
         return moved;
+    }
+
+    // What the stop record `crumb.last` holds back. A record of another app version holds
+    // nothing: the update may have fixed it.
+    function hold(last as Object?, version as Number) as Number {
+        if (format(last) == null || (last as Array).size() < 6) {
+            return HOLD_NONE;
+        }
+        var made = (last as Array)[5];
+        if (!(made instanceof Number) || made != version) {
+            return HOLD_NONE;
+        }
+        var step = (last as Array)[0] as Number;
+        if (step <= STEP_SYNC_PIVOT) {
+            return HOLD_SYNC;
+        }
+        if (step <= STEP_UPLOAD_FINISH) {
+            return HOLD_UPLOAD;
+        }
+        return step == STEP_FINALIZE ? HOLD_FINALIZE : HOLD_NONE;
     }
 
     // "0.5.0" -> 500 (major * 10000 + minor * 100 + patch); 0 when unreadable.

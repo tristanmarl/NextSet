@@ -10,7 +10,6 @@ module Icons {
     const ANGLE_BACK = 335;
     const ANGLE_UP = 180;
     const ANGLE_DOWN = 210;
-    const ANGLE_MENU = 153;  // former hold-UP position (next to LIGHT); kept for reference
     const ANGLE_HOLD = 172;  // hold UP: beside the UP button, inside its arrow
 
     function unit(dc as Dc) as Number {
@@ -22,14 +21,6 @@ module Icons {
         dc.setPenWidth(s / 3 + 1);
         dc.drawLine(x - s, y, x - s / 3, y + s * 2 / 3);
         dc.drawLine(x - s / 3, y + s * 2 / 3, x + s, y - s * 2 / 3);
-        dc.setPenWidth(1);
-    }
-
-    function cross(dc as Dc, x as Number, y as Number, s as Number, color as Number) as Void {
-        dc.setColor(color, Graphics.COLOR_BLACK);
-        dc.setPenWidth(s / 3 + 1);
-        dc.drawLine(x - s, y - s, x + s, y + s);
-        dc.drawLine(x - s, y + s, x + s, y - s);
         dc.setPenWidth(1);
     }
 
@@ -149,6 +140,16 @@ module Icons {
     function browseMarkers(dc as Dc) as Void {
         edge(dc, "up", ANGLE_UP);
         edge(dc, "down", ANGLE_DOWN);
+    }
+
+    // Width free for text between the two sides at the height of the browse chevrons, symmetric
+    // around the centre: DOWN sits further in than UP, so its inner end sets it, less a small gap.
+    function browseClearWidth(dc as Dc) as Number {
+        var s = unit(dc);
+        var radius = (dc.getWidth() < dc.getHeight() ? dc.getWidth() : dc.getHeight()) / 2 - s * 2;
+        var offset = (radius * Math.cos(ANGLE_DOWN * Math.PI / 180.0)).abs().toNumber();
+        var half = offset - s - (s / 3 + 1) / 2 - s / 2;
+        return half < 0 ? 0 : 2 * half;
     }
 
     // UP/DOWN chevrons in yellow: on the set screen they always change the highlighted value.

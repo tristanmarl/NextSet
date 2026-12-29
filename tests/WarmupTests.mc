@@ -141,7 +141,7 @@ module WarmupTests {
         var job = UploadLogic.makeJob(session) as Dictionary;
         var rows = ((job["exercises"] as Array)[0] as Dictionary)["warmups"] as Array;
         var reply = Phase2Tests.phase2ApiWorkout("DayBx", job["startTime"] as Long, "Row", false, false, "plan");
-        var started = UploadLogic.withStartedWorkout(job, reply) as Dictionary;
+        var started = UploadMaps.withStartedWorkout(job, reply) as Dictionary;
         var mapped = (started["setsBody"] as Dictionary)["sets"] as Array;
         var warmupRow = null;
         for (var i = 0; i < mapped.size(); i++) {
@@ -153,8 +153,8 @@ module WarmupTests {
         var notes = UploadLogic.finishBody(started)["notes"] as String;
         var none = Phase2Tests.phase2UploadSession("weight", false, start, end);
         var noneJob = UploadLogic.makeJob(none) as Dictionary;
-        var noneStarted = UploadLogic.withStartedWorkout(noneJob, reply) as Dictionary;
-        return WorkoutTests.check(logger, rows.size() == 2 && Model.validUpload(job) && UploadLogic.previewMaps(job, reply),
+        var noneStarted = UploadMaps.withStartedWorkout(noneJob, reply) as Dictionary;
+        return WorkoutTests.check(logger, rows.size() == 2 && Model.validUpload(job) && UploadMaps.previewMaps(job, reply),
                 "completed warmups are stored on the job and the preview accepts them") &&
             WorkoutTests.check(logger, completed != null && completed["reps"] == 8 &&
                 Model.sameString(completed["weight"], "20kg"),

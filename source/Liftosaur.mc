@@ -38,6 +38,9 @@ module Liftosaur {
     const REQ_UPLOAD_RESUME_SETS = "upload_resume_sets";
     const REQ_UPLOAD_SETS = "upload_sets";
     const REQ_UPLOAD_FINISH = "upload_finish";
+    // The sync webhook (not Liftosaur; same transport and one-request rule).
+    const REQ_WEBHOOK = "webhook";
+    const REQ_WEBHOOK_TEST = "webhook_test";
 
     // Job "lastError" values and Liftosaur error codes.
     const ERR_PROGRAM_CHANGED = "program_changed";

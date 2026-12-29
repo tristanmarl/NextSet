@@ -18,7 +18,7 @@ module RetryUploadTests {
     // A store holding the job after its start reply: state "sets" with the sets body.
     function setsStore() as UploadStoreTests.UploadMemoryStore {
         var job = sampleJob();
-        var started = UploadLogic.withStartedWorkout(job, startReply(job)) as Dictionary;
+        var started = UploadMaps.withStartedWorkout(job, startReply(job)) as Dictionary;
         var store = new UploadStoreTests.UploadMemoryStore();
         WorkoutTests.fixtureQueueUpload(store, started);
         return store;

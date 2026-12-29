@@ -21,7 +21,7 @@ module LiftosaurLogic {
 
     function isSpace(character as String) as Boolean {
         return Model.sameString(character, " ") || Model.sameString(character, "\t") ||
-            Model.sameString(character, "\r");
+            Model.sameString(character, "\r") || Model.sameString(character, "\n");
     }
 
     // Entered key: trimmed, non-empty, at most 128 bytes, printable ASCII without inner spaces.
@@ -30,7 +30,7 @@ module LiftosaurLogic {
             return null;
         }
         var key = trim(text as String);
-        // trim() ignores newlines; strip them from the ends too.
+        // Other control characters at the ends go too.
         var bytes = key.toUtf8Array();
         var from = 0;
         var to = bytes.size();
@@ -100,7 +100,8 @@ module LiftosaurLogic {
         return headers;
     }
 
-    // Test key stops waiting for a reply after this long.
+    // A request without a reply is given up after this long (Test key sooner: someone is watching).
+    const REQUEST_TIMEOUT_MS = 120000;
     const KEY_TEST_TIMEOUT_MS = 60000;
     const KEY_TEST_TIMEOUT_TEXT = "No response after 60 s";
 
@@ -148,11 +149,85 @@ module LiftosaurLogic {
             {"icon" => "clock", "text" => "Pending · next launch"};
     }
 
+    // A Home notice without its trailing " · MENU …" hint, for screens with no hold-UP action.
+    function withoutMenuHint(text as String) as String {
+        var at = text.find(" · MENU ");
+        return at == null ? text : text.substring(0, at as Number) as String;
+    }
+
     // The summary offers "Sync to Liftosaur" (START uploads now) while this workout's upload is
     // waiting or failed: pending in the queue, not uploading right now, and a key is set. Not
     // when it is done, skipped, uploading, or has no job; nothing without a key.
     function syncActionable(state as String?, uploading as Boolean, hasKey as Boolean) as Boolean {
         return hasKey && !uploading && Model.sameString(state, Liftosaur.STATUS_PENDING);
+    }
+
+    // Err code of a queued upload job from what it stopped on; Err.NONE when it has no error.
+    function uploadErrorCode(job as Dictionary) as Number {
+        var error = job["lastError"];
+        if (Model.sameString(error, Liftosaur.ERR_PROGRAM_ERROR)) {
+            return Err.WORKOUT_UPLOAD_PROGRAM_ERROR;
+        }
+        if (Model.sameString(error, Liftosaur.ERR_PROGRAM_CHANGED)) {
+            return Err.WORKOUT_UPLOAD_MAPPING;
+        }
+        if (Model.sameString(job["state"], Liftosaur.STATE_BLOCKED)) {
+            return Err.WORKOUT_UPLOAD_BLOCKED;
+        }
+        if (Model.sameString(error, "http-401") || Model.sameString(error, "http-403")) {
+            return Err.LIFTOSAUR_UNAUTHORIZED;
+        }
+        if (Model.sameString(error, "http--402") || Model.sameString(error, "http--403")) {
+            return Err.WORKOUT_UPLOAD_RESPONSE_TOO_LARGE;
+        }
+        return error != null ? Err.WORKOUT_UPLOAD_FAILED : Err.NONE;
+    }
+
+    // Home notice after an upload that left exercises out.
+    function missedNotice(count as Number) as String {
+        return "Uploaded · " + count.toString() + (count == 1 ? " exercise" : " exercises") + " missing";
+    }
+
+    function missedDetail(names as Array) as String {
+        var text = "";
+        for (var i = 0; i < names.size(); i++) {
+            if (names[i] instanceof String) {
+                text += (text.length() == 0 ? "" : ", ") + (names[i] as String);
+            }
+        }
+        return Model.fit("Not in Liftosaur: " + text, 120);
+    }
+
+    // Timer due times are System.getTimer() values; the differences survive its wrap-around.
+    function isDue(due as Number?, now as Number) as Boolean {
+        return due != null && (due as Number) - now <= 0;
+    }
+
+    // Delay for a timer that serves several due times (null = none waiting); Timer needs 50 ms.
+    function nextDelayMs(dues as Array, now as Number) as Number? {
+        var best = null;
+        for (var i = 0; i < dues.size(); i++) {
+            if (dues[i] != null) {
+                var left = (dues[i] as Number) - now;
+                left = left < 50 ? 50 : left;
+                if (best == null || left < best) {
+                    best = left;
+                }
+            }
+        }
+        return best;
+    }
+
+    // Routines are refreshed at launch when the last sync is older than this.
+    const REFRESH_AGE_SEC = 21600;
+
+    // lastSyncAt: epoch seconds, null = never recorded. A time in the future means the clock changed.
+    function refreshDue(lastSyncAt as Number?, now as Number) as Boolean {
+        if (lastSyncAt == null) {
+            return true;
+        }
+        var last = lastSyncAt as Number;
+        return last > now || now - last > REFRESH_AGE_SEC;
     }
 
     // "lftsk_…ab12": prefix and last four characters only.
@@ -176,14 +251,60 @@ module LiftosaurLogic {
 
     // Reason of the last rejected sync, kept in the small storage key "diag.sync" (null = none).
     function saveSyncProblem(text as String?) as Void {
+        saveDiag("diag.sync", text);
+    }
+
+    // Exercises the last upload left out, in "diag.upload" (null = none).
+    function saveUploadProblem(text as String?) as Void {
+        saveDiag("diag.upload", text);
+    }
+
+    // Why the last webhook call failed, in "diag.hook" (null = it did not).
+    function saveHookProblem(text as String?) as Void {
+        saveDiag("diag.hook", text);
+    }
+
+    function loadHookProblem() as String? {
         try {
-            if (text != null) {
-                Application.Storage.setValue("diag.sync", text);
-            } else if (Application.Storage.getValue("diag.sync") != null) {
-                Application.Storage.deleteValue("diag.sync");
+            var value = Application.Storage.getValue("diag.hook");
+            return value instanceof String ? Model.fit(value as String, 40) : null;
+        } catch (error) {
+        }
+        return null;
+    }
+
+    // Epoch seconds of the last successful routine sync, in "sync.at".
+    function saveSyncTime(at as Number?) as Void {
+        saveDiag("sync.at", at);
+    }
+
+    function saveDiag(key as String, value as String or Number or Null) as Void {
+        try {
+            if (value != null) {
+                Application.Storage.setValue(key, value);
+            } else if (Application.Storage.getValue(key) != null) {
+                Application.Storage.deleteValue(key);
             }
         } catch (error) {
         }
+    }
+
+    function loadSyncTime() as Number? {
+        try {
+            var value = Application.Storage.getValue("sync.at");
+            return value instanceof Number ? value as Number : null;
+        } catch (error) {
+        }
+        return null;
+    }
+
+    function loadUploadProblem() as String? {
+        try {
+            var value = Application.Storage.getValue("diag.upload");
+            return value instanceof String ? Model.fit(value as String, 120) : null;
+        } catch (error) {
+        }
+        return null;
     }
 
     function loadSyncProblem() as String? {

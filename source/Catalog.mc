@@ -1,5 +1,7 @@
 import Toybox.Lang;
+import Toybox.StringUtil;
 import Toybox.Math;
+import Toybox.System;
 
 module Catalog {
     function workoutFromReply(reply as Object?) as Dictionary? {
@@ -52,7 +54,16 @@ module Catalog {
         return lastProblem == null;
     }
 
-    // Projection of a reply checkReply accepted, in its own sync step.
+    // Fields of a raw set that nothing reads. The server's "loading" block is over half of a reply,
+    // so the projection frees these while it goes and its peak stays near the reply's own size.
+    function dropUnused(set as Dictionary) as Void {
+        set.remove("loading");
+        set.remove("plates");
+        set.remove("originalWeight");
+    }
+
+    // Projection of a reply checkReply accepted, in its own sync step. It takes the unused fields
+    // out of the reply (dropUnused, and the entry's image and description).
     function projectChecked(reply as Object?, syncSeq as Number, ordinal as Number) as Dictionary? {
         if (!Model.inRange(syncSeq, 1, 2147483647, false) ||
             !Model.inRange(ordinal, 1, Model.MAX_TEMPLATES, false)) {
@@ -66,11 +77,20 @@ module Catalog {
         dayEmpty = false;
         for (var e = 0; e < sourceEntries.size(); e++) {
             var source = sourceEntries[e] as Dictionary;
+            source.remove("imageUrl");
+            source.remove("description");
             var sourceSets = source["sets"] as Array;
             var sets = [];
             for (var s = 0; s < sourceSets.size(); s++) {
+                dropUnused(sourceSets[s] as Dictionary);
                 if ((sourceSets[s] as Dictionary)["isWarmup"] != true) {
                     sets.add(sourceSets[s]);
+                }
+            }
+            var sourceWarmups = source["warmupSets"];
+            if (sourceWarmups instanceof Array) {
+                for (var w = 0; w < (sourceWarmups as Array).size(); w++) {
+                    dropUnused((sourceWarmups as Array)[w] as Dictionary);
                 }
             }
             if (sets.size() == 0) {
@@ -94,6 +114,7 @@ module Catalog {
             // weighted sets (they decide the unit and the exercise is then a weight exercise).
             var unit = null;
             var bodyweight = true;
+            var noWeight = true;
             var isUnilateral = false;
             for (var s = 0; s < sets.size(); s++) {
                 var sourceSet = sets[s] as Dictionary;
@@ -108,8 +129,18 @@ module Catalog {
                 if (Model.planLoad100(sourceSet["weight"]) != 0) {
                     bodyweight = false;
                 }
+                if (sourceSet["weight"] != null) {
+                    noWeight = false;
+                }
             }
-            var type = timed ? "timed" : (bodyweight ? "bodyweight" : "weight");
+            // Equipment but no weight anywhere in the plan (`Triceps Dip, Leverage Machine /
+            // 2x12`): a weight exercise whose load the lifter enters (askLoad), not bodyweight.
+            // An explicit "0kg" is a weight the program gave and stays bodyweight.
+            var askLoad = !timed && noWeight && usesEquipment(source["equipment"]);
+            if (askLoad) {
+                unit = askLoadUnit(source, sourceEntries);
+            }
+            var type = timed ? "timed" : (bodyweight && !askLoad ? "bodyweight" : "weight");
             var equipment = source["equipment"] instanceof String ?
                 source["equipment"] as String : "";
             var liftId = source["exerciseId"] instanceof String ?
@@ -142,7 +173,6 @@ module Catalog {
                 });
             }
             var warmups = [];
-            var sourceWarmups = source["warmupSets"];
             if (sourceWarmups instanceof Array) {
                 for (var w = 0; w < (sourceWarmups as Array).size(); w++) {
                     var warmup = (sourceWarmups as Array)[w] as Dictionary;
@@ -166,7 +196,7 @@ module Catalog {
             }
             var firstTarget = targets[0] as Dictionary;
             var restSec = firstSet["timer"];
-            entries.add({
+            var item = {
                 "entryId" => "e" + (entries.size() + 1).toString(),
                 "liftosaurEntryId" => source["entryId"],
                 "exerciseId" => exerciseId,
@@ -190,7 +220,11 @@ module Catalog {
                 "prompts" => promptsOf(source["promptedVars"]),
                 "startingLoad100" => Model.sameString(type, "weight") ?
                     Model.planLoad100(firstSet["weight"]) : null
-            });
+            };
+            if (askLoad) {
+                item["askLoad"] = true;
+            }
+            entries.add(item);
         }
         if (entries.size() == 0) {
             // Every exercise was left out: the day counts as a day without exercises.
@@ -208,6 +242,33 @@ module Catalog {
             "entries" => entries
         };
         return routine;
+    }
+
+    function usesEquipment(equipment as Object?) as Boolean {
+        return Model.validNonblankText(equipment, 48) && !Model.sameString(equipment, "bodyweight");
+    }
+
+    // The unit of an exercise the plan gives no weight at all: its warmups' unit, else the first
+    // weight unit among the day's entries, else the watch's own.
+    function askLoadUnit(source as Dictionary, sourceEntries as Array) as String {
+        var unit = firstUnit(source["warmupSets"]);
+        for (var e = 0; unit == null && e < sourceEntries.size(); e++) {
+            unit = firstUnit((sourceEntries[e] as Dictionary)["sets"]);
+        }
+        if (unit != null) {
+            return unit as String;
+        }
+        return System.getDeviceSettings().weightUnits == System.UNIT_STATUTE ? "lb" : "kg";
+    }
+
+    function firstUnit(sets as Object?) as String? {
+        for (var s = 0; sets instanceof Array && s < (sets as Array).size(); s++) {
+            var unit = Model.weightUnit(((sets as Array)[s] as Dictionary)["weight"]);
+            if (unit != null) {
+                return unit;
+            }
+        }
+        return null;
     }
 
     // Program, week, day and name of a /workout/next reply whose envelope is well formed,
@@ -258,34 +319,36 @@ module Catalog {
         return null;
     }
 
+    // A stable id from the Liftosaur id and name (stored on watches: the result must not change).
+    // Over bytes in one pass: the per-character version alone broke the FR255's watchdog limit on a
+    // day with ten exercises.
     function liftExerciseId(sourceId as String, equipment as String) as String {
-        var source = sourceId + (equipment.length() > 0 ? "-" + equipment : "");
-        var text = source.toLower();
-        var slug = "";
+        var bytes = (sourceId + (equipment.length() > 0 ? "-" + equipment : "")).toLower().toUtf8Array();
+        var count = bytes.size();
+        var slug = [] as Array<Number>;
+        var length = 0;
+        var last = 0;
         var hash = 17;
-        for (var i = 0; i < text.length(); i++) {
-            var character = text.substring(i, i + 1) as String;
-            var bytes = character.toUtf8Array();
-            for (var b = 0; b < bytes.size(); b++) {
-                hash = (hash * 31 + bytes[b]) % 10000000;
-            }
-            if (Model.validId(character)) {
-                if (slug.length() < 25) {
-                    slug += character;
+        for (var i = 0; i < count; i++) {
+            var byte = bytes[i] as Number;
+            hash = (hash * 31 + byte) % 10000000;
+            if (length < 25) {
+                // a-z, 0-9 and "-" stay; anything else becomes one "-", never at the start.
+                if (!((byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 45)) {
+                    if (length == 0 || last == 45) {
+                        continue;
+                    }
+                    byte = 45;
                 }
-            } else if (slug.length() > 0 &&
-                       !Model.sameString(slug.substring(slug.length() - 1,
-                           slug.length()) as String, "-") && slug.length() < 25) {
-                slug += "-";
+                slug.add(byte);
+                length++;
+                last = byte;
             }
         }
-        if (slug.length() == 0) {
-            slug = "exercise";
-        } else if (Model.sameString(slug.substring(slug.length() - 1,
-            slug.length()) as String, "-")) {
-            slug = slug.substring(0, slug.length() - 1) as String;
+        if (last == 45) {
+            slug = slug.slice(0, length - 1);
         }
-        return "lift-" + slug + "-" + hash.toString();
+        return "lift-" + (length == 0 ? "exercise" : StringUtil.utf8ArrayToString(slug)) + "-" + hash.toString();
     }
 
     function routineTemplates(config as Dictionary?) as Array {
@@ -301,37 +364,6 @@ module Catalog {
             }
         }
         return null;
-    }
-
-    function exerciseForEntry(entry as Dictionary) as Dictionary? {
-        if (!Model.validId(entry["exerciseId"])) {
-            return null;
-        }
-        var exercise = SessionLogic.copyDictionary(entry);
-        exercise["id"] = entry["exerciseId"];
-        exercise["defaultRestSec"] = entry["restSec"];
-        return exercise;
-    }
-
-    function allRoutineExercises(config as Dictionary?) as Array {
-        var result = [];
-        var ids = {};
-        var routines = routineTemplates(config);
-        for (var r = 0; r < routines.size(); r++) {
-            var entries = (routines[r] as Dictionary)["entries"] as Array;
-            for (var e = 0; e < entries.size(); e++) {
-                var entry = entries[e] as Dictionary;
-                var id = entry["exerciseId"] as String;
-                if (!ids.hasKey(id)) {
-                    ids[id] = true;
-                    var exercise = SessionLogic.copyDictionary(entry);
-                    exercise["id"] = id;
-                    exercise["defaultRestSec"] = entry["restSec"];
-                    result.add(exercise);
-                }
-            }
-        }
-        return result;
     }
 
     function validRoutine(routine as Dictionary) as Boolean {
@@ -389,10 +421,12 @@ module Catalog {
         return slots;
     }
 
+    // The routine must be one validRoutine accepted (every stored routine is validated when it
+    // is loaded): it is not walked again here.
     function createSession(templateId as String, id as String, sequence as Number,
                            now as Number, cache as Dictionary?, config as Dictionary?) as Dictionary? {
         var routine = routineTemplate(config, templateId);
-        if (routine == null || !validRoutine(routine as Dictionary)) {
+        if (routine == null) {
             return null;
         }
         var plan = routine as Dictionary;
@@ -408,8 +442,7 @@ module Catalog {
         var incrementOverrides = dictionaryValue(config, "incrementOverrides");
         for (var i = 0; i < entries.size(); i++) {
             var entry = entries[i] as Dictionary;
-            var definition = exerciseForEntry(entry) as Dictionary;
-            var type = definition["loadType"] as String;
+            var type = entry["loadType"] as String;
             var timed = Model.sameString(type, "timed");
             var loadable = Model.sameString(type, "weight");
             var targets = entry["setTargets"] as Array;
@@ -419,12 +452,20 @@ module Catalog {
             var increment = entry["increment100"];
             // A routine cached before 0.4.2 holds the old 1 kg default; it was never user-set
             // (overrides live in config), so it becomes the 2.5 kg default.
-            if (loadable && increment == 100 && !Model.sameString(definition["unit"], "lb")) {
+            if (loadable && increment == 100 && !Model.sameString(entry["unit"], "lb")) {
                 increment = Model.defaultIncrement100("kg");
+            }
+            // The step chosen in the phone settings, per unit.
+            var step = dictionaryValue(
+                settings instanceof Dictionary ? settings as Dictionary : null,
+                Model.sameString(entry["unit"], "lb") ? "stepLb100" : "stepKg100"
+            );
+            if (loadable && Model.inRange(step, 25, 10000, false) && ((step as Number) % 25) == 0) {
+                increment = step;
             }
             var incrementOverride = dictionaryValue(
                 incrementOverrides instanceof Dictionary ? incrementOverrides as Dictionary : null,
-                definition["name"] as String
+                entry["name"] as String
             );
             if (loadable && Model.inRange(incrementOverride, 25, 10000, false) &&
                 ((incrementOverride as Number) % 25) == 0) {
@@ -433,9 +474,10 @@ module Catalog {
             var slots = [];
             for (var s = 0; s < count; s++) {
                 var target = targets[s < targets.size() ? s : targets.size() - 1] as Dictionary;
+                // The plan's values: today's targets win over the last logged ones.
                 var draft = {
                     "load100" => target["load100"],
-                    "reps" => target["reps"],
+                    "reps" => timed ? null : target["reps"],
                     "durationSec" => target["durationSec"],
                     "durationEdited" => false,
                     "targetAlertConsumed" => false
@@ -471,10 +513,10 @@ module Catalog {
                 "entryId" => entry["entryId"],
                 "liftosaurEntryId" => entry["liftosaurEntryId"],
                 "liftosaurPlannedSetCount" => count,
-                "exerciseId" => definition["id"],
-                "name" => definition["name"],
+                "exerciseId" => entry["exerciseId"],
+                "name" => entry["name"],
                 "loadType" => type,
-                "loadUnit" => definition["unit"],
+                "loadUnit" => entry["unit"],
                 "equipment" => entry["equipment"],
                 "superset" => entry["superset"],
                 "unilateral" => entry["unilateral"],
@@ -493,10 +535,30 @@ module Catalog {
                 "closedEarly" => false,
                 "slots" => slots
             };
-            var cached = cache == null ? null : cache[definition["id"] as String];
-            var filled = LastPerformance.prefill(snapshot,
+            var cached = cache == null ? null : cache[entry["exerciseId"] as String];
+            var prior = LastPerformance.matchingSets(snapshot,
                 cached instanceof Dictionary ? cached as Dictionary : null);
-            sessionExercises.add(LastPerformance.applyPlanTargets(filled, targets));
+            snapshot["last"] = prior == null ? null :
+                LastPerformance.cloneEntry(cached as Dictionary, prior as Array);
+            // Weight not entered in the plan (askLoad): the drafts take the last logged weights
+            // instead of the plan's 0; without any, the set screen asks before the first set.
+            if (entry["askLoad"] == true) {
+                if (prior == null) {
+                    snapshot["askLoad"] = true;
+                }
+                var loaded = loadable || Model.sameString(type, "assistance");
+                for (var s = 0; s < count; s++) {
+                    var draft = (slots[s] as Dictionary)["draft"] as Dictionary;
+                    if (!loaded) {
+                        draft["load100"] = null;
+                    } else if (prior != null) {
+                        draft["load100"] = LastPerformance.setFor(prior as Array, s)[1];
+                    } else if (!Model.inRange(draft["load100"], 0, Model.MAX_LOAD100, false)) {
+                        draft["load100"] = 0;
+                    }
+                }
+            }
+            sessionExercises.add(snapshot);
         }
 
         return {

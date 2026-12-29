@@ -5,6 +5,27 @@ import Toybox.System;
 import Toybox.Timer;
 import Toybox.WatchUi;
 
+// The callback of one request: it carries the request's number, so a late reply is told apart.
+// A :context value cannot do that: Communications.cancelAllRequests() calls the pending callback
+// with two arguments, and a three-argument callback then dies with "Not Enough Arguments Error".
+class RequestTicket {
+    private var _number as Number;
+    private var _owner as WeakReference;
+
+    public function initialize(number as Number, owner as LiftosaurSync) {
+        _number = number;
+        _owner = owner.weak();
+    }
+
+    public function onReply(responseCode as Number,
+                            data as Dictionary or String or PersistedContent.Iterator or Null) as Void {
+        var owner = _owner.get();
+        if (owner != null) {
+            (owner as LiftosaurSync).onApiReply(responseCode, data, _number);
+        }
+    }
+}
+
 // Liftosaur API plumbing: routine sync, upload queue, key storage and key test. Owned by
 // SessionController, which supplies the narrow host surface below (error code, workout-state
 // queries and the config pivot). One request is in flight at a time; web and timer callbacks are
@@ -22,14 +43,46 @@ class LiftosaurSync {
     private var _storedKey as String? = null;
     private var _clientHeader as String? = null;
     private var _storedKeyLoaded as Boolean = false;
-    // Created on first use (a device allows few timers; test controllers never start any).
-    private var _asyncTimer as Timer.Timer? = null;
-    private var _retryTimer as Timer.Timer? = null;
+    // At most three timers may run in an app; a fourth ends it ("Too Many Timers", uncatchable).
+    // The app has the 1 s tick, the draft and the start / finish timer, never all three with this
+    // one, so sync gets exactly ONE timer for its three uses: created on first use, armed for the
+    // nearest due time (System.getTimer ms, null = not waiting).
+    private var _timer as Timer.Timer? = null;
+    private var _requestDue as Number? = null;
+    private var _asyncDue as Number? = null;
+    private var _retryDue as Number? = null;
+    private var _retryDropped as Boolean = false;
     private var _retryAttempt as Number = 0;
-    // Test key gives up waiting after KEY_TEST_TIMEOUT_MS (a request whose callback never came left
-    // "Testing" on screen for good). The request stays in flight; its late reply is dropped.
-    private var _keyTestTimer as Timer.Timer? = null;
-    private var _keyTestAbandoned as Boolean = false;
+    // Garmin does not always call back: each request has a deadline and a number (RequestTicket).
+    private var _requestSeq as Number = 0;
+    // Uploads that got a final answer in this run: the queue goes on with the next one. Emptied by
+    // every launch or user trigger, so each of those tries every job again.
+    private var _failedUploads as Array = [] as Array;
+    // One webhook call per run of the queue: set when sent, cleared by every new run.
+    private var _hookTried as Boolean = false;
+    // Label of a failure to show on Home ("HTTP 412"), while no Garmin activity is saved.
+    private var _hookFailLabel as String? = null;
+    // A new key arrived from the phone: sync from the timer, not from the settings callback.
+    private var _syncRequested as Boolean = false;
+    // "Uploaded · 1 exercise missing": kept apart from _notice, which the refresh sync replaces.
+    private var _uploadNote as String? = null;
+    // The refresh marked at launch, and whether the running sync is such an automatic one with
+    // cached routines: its failures show nothing (except a rejected key) and are not retried.
+    private var _launchRefresh as Boolean = false;
+    private var _quiet as Boolean = false;
+    private var _codeBeforeQuiet as Number = Err.NONE;
+    // A workout was started after the sync began: the journal waits, and after the workout the
+    // upload goes first (its refresh restarts the sync anyway).
+    private var _pausedByWorkout as Boolean = false;
+    // The last run stopped in a sync / upload step: that work only starts when the user asks.
+    // _uploadCrashed stays through a manual retry until an upload is dealt with.
+    private var _syncHeld as Boolean = false;
+    private var _uploadHeld as Boolean = false;
+    private var _uploadCrashed as Boolean = false;
+    // Tests only: requests are opened but never sent and the timer is never started.
+    private var _fake as Boolean = false;
+    private var _fakeTicket as RequestTicket? = null;
+    private var _fakeRequest as Dictionary? = null;
     // The journal while a sync runs (loaded once, then replaced by each committed step); only
     // trusted while _routineSyncRunning or a step is staged, else the store is read again.
     private var _journal as Dictionary? = null;
@@ -43,6 +96,12 @@ class LiftosaurSync {
     private var _pendingJournal as Dictionary? = null;
     private var _pendingReply as Object? = null;
     private var _pendingTag as String = "";
+    // An upload reply that carries the whole day (preview, start) is checked in the web callback
+    // and mapped from the timer. Apart from the sync stages above: uploads go on during a workout.
+    private var _mapPurpose as String? = null;
+    private var _mapUploadId as String? = null;
+    private var _mapReply as Object? = null;
+    private var _deferPump as Boolean = false;
     const STAGE_NONE = 0;
     const STAGE_ROUTINE = 1;
     const STAGE_JOURNAL = 2;
@@ -55,10 +114,78 @@ class LiftosaurSync {
 
     public function clearNotice() as Void {
         _notice = null;
+        _uploadNote = null;
     }
 
     public function setNotice(text as String) as Void {
+        clearNotice();
         _notice = text;
+    }
+
+    // Tests drive replies through onApiReply / continueAsyncWork without network or timers.
+    public function useFakeTransport() as Void {
+        _fake = true;
+    }
+
+    public function requestNumber() as Number {
+        return _requestSeq;
+    }
+
+    public function requestPurpose() as String? {
+        return _requestInFlight ? _responsePurpose : null;
+    }
+
+    public function requestUploadId() as String? {
+        return _requestInFlight ? _responseUploadId : null;
+    }
+
+    // Tests only: {"url", "headers", "body"} of the last webhook request.
+    public function fakeRequest() as Dictionary? {
+        return _fakeRequest;
+    }
+
+    public function retryAttempts() as Number {
+        return _retryAttempt;
+    }
+
+    public function retryWaiting() as Boolean {
+        return _retryDue != null;
+    }
+
+    private function arm() as Void {
+        if (_fake) {
+            return;
+        }
+        if (_timer != null) {
+            (_timer as Timer.Timer).stop();
+        }
+        var delay = LiftosaurLogic.nextDelayMs([_requestDue, _asyncDue, _retryDue], System.getTimer());
+        if (delay == null) {
+            return;
+        }
+        if (_timer == null) {
+            _timer = new Timer.Timer();
+        }
+        (_timer as Timer.Timer).start(method(:onTimer), delay as Number, false);
+    }
+
+    // Timer target (public for method()).
+    public function onTimer() as Void {
+        runDue(System.getTimer());
+    }
+
+    // Runs what is due at now: the request deadline, then the async step, then the retry.
+    public function runDue(now as Number) as Void {
+        if (LiftosaurLogic.isDue(_requestDue, now)) {
+            requestTimedOut();
+        }
+        if (LiftosaurLogic.isDue(_asyncDue, now)) {
+            continueAsyncWork();
+        }
+        if (LiftosaurLogic.isDue(_retryDue, now)) {
+            retryNow();
+        }
+        arm();
     }
 
     // The key entered on the watch is the only source. Never logged or drawn unmasked.
@@ -85,35 +212,52 @@ class LiftosaurSync {
         if (key == null) {
             return "Key is empty or invalid";
         }
+        var saved = _store.saveApiKey(key as String);
         _storedKeyLoaded = false;
-        return _store.saveApiKey(key as String) ? null : "Key not saved";
+        // Reloaded at once, so a later change from the phone is seen as a change.
+        liftosaurKey();
+        return saved ? null : "Key not saved";
     }
 
     public function clearKey() as Boolean {
-        _store.deleteApiKey();
+        var cleared = _store.deleteApiKey();
         _storedKeyLoaded = false;
-        return true;
+        liftosaurKey();
+        return cleared;
+    }
+
+    // The phone settings changed. Cheap: only the key is read again; a new one starts a sync
+    // from the timer. A key that was never read this launch cannot count as changed.
+    public function settingsChanged() as Void {
+        if (Prefs.saveGarminActivity() || !WebhookLogic.validUrl(Prefs.webhookUrl())) {
+            clearHookNotice();
+        }
+        var known = _storedKeyLoaded;
+        var before = _storedKey;
+        _storedKeyLoaded = false;
+        var key = liftosaurKey();
+        if (known && key != null && !Model.sameString(before, key) && !_host.workoutBusy() &&
+            !_requestInFlight) {
+            _syncRequested = true;
+            scheduleAsyncWork();
+        }
+    }
+
+    // A request is out, or its reply still waits to be mapped: nothing else may start.
+    private function busy() as Boolean {
+        return _requestInFlight || _mapPurpose != null;
     }
 
     // Read-only GET /programs/current; the result is shown from handleApiResponse.
     // Returns an error message, or null when the request started.
     public function testKey() as String? {
-        if (_requestInFlight) {
+        if (busy()) {
             return "Busy, try again";
         }
         var saved = _host.errorCode();
         var started = makeApiRequest("/programs/current", Communications.HTTP_REQUEST_METHOD_GET,
             null, false, Liftosaur.REQ_KEY_TEST, null);
         var failure = _host.errorCode();
-        if (started) {
-            _keyTestAbandoned = false;
-            if (_keyTestTimer == null) {
-                _keyTestTimer = new Timer.Timer();
-            }
-            (_keyTestTimer as Timer.Timer).stop();
-            (_keyTestTimer as Timer.Timer).start(method(:keyTestTimedOut), LiftosaurLogic.KEY_TEST_TIMEOUT_MS,
-                false);
-        }
         var message = started ? null : (failure == Err.LIFTOSAUR_KEY_REQUIRED ?
             "Set Liftosaur key in Settings" : (failure == Err.PHONE_NOT_CONNECTED ?
                 "Phone not connected" : "No connection"));
@@ -121,26 +265,7 @@ class LiftosaurSync {
         return message;
     }
 
-    // Timer target (public for method()).
-    public function keyTestTimedOut() as Void {
-        if (_requestInFlight && Model.sameString(_responsePurpose, Liftosaur.REQ_KEY_TEST)) {
-            _keyTestAbandoned = true;
-            // Only while "Testing" is still shown; never push a screen over whatever came next.
-            if (WatchUi.getCurrentView()[0] instanceof FeedbackView) {
-                Navigator.replaceFeedback(LiftosaurLogic.KEY_TEST_TIMEOUT_TEXT);
-            }
-        }
-    }
-
     private function keyTestDone(responseCode as Number, data as Object?) as Void {
-        if (_keyTestTimer != null) {
-            (_keyTestTimer as Timer.Timer).stop();
-        }
-        if (_keyTestAbandoned) {
-            // The screen already says there was no response; do not open a new one now.
-            _keyTestAbandoned = false;
-            return;
-        }
         var message = "No connection";
         if (responseCode >= 200 && responseCode < 300) {
             var body = responseBody(data);
@@ -212,22 +337,26 @@ class LiftosaurSync {
 
     // One-shot retry with backoff while the app is open; never during a workout or its save.
     private function scheduleRetry() as Void {
-        if (_host.hasActiveSession() || _host.hasPendingFinalization() ||
-            (pendingUploadCount() == 0 && _journal == null && _store.loadRoutineSync() == null)) {
+        if (_host.workoutBusy()) {
             return;
         }
-        if (_retryTimer == null) {
-            _retryTimer = new Timer.Timer();
+        // A quiet sync is not retried (the next launch asks again); a due webhook always is.
+        if (_store.loadHook() == null && ((_quiet && _routineSyncRunning) ||
+            ((_uploadHeld || pendingUploadCount() == 0) &&
+                (_syncHeld || (_journal == null && _store.loadRoutineSync() == null))))) {
+            return;
         }
-        (_retryTimer as Timer.Timer).stop();
-        (_retryTimer as Timer.Timer).start(method(:retryNow), LiftosaurLogic.retryDelayMinutes(_retryAttempt) * 60000,
-            false);
+        _retryDue = System.getTimer() + LiftosaurLogic.retryDelayMinutes(_retryAttempt) * 60000;
         _retryAttempt++;
+        arm();
     }
 
-    // Timer target. A workout in progress is left alone; finalization calls retryUploads() later.
+    // Timer target. A workout in progress is left alone; finalization calls resumeUploads() later.
     public function retryNow() as Void {
-        if (_host.hasActiveSession() || _host.hasPendingFinalization() || _requestInFlight) {
+        _retryDue = null;
+        // Before the return: work that is already running then sends the webhook when it ends.
+        _hookTried = false;
+        if (_host.workoutBusy() || _requestInFlight) {
             return;
         }
         resumeWork();
@@ -244,10 +373,10 @@ class LiftosaurSync {
         if (headers == null) {
             return false;
         }
-        if (!enoughMemory(purpose)) {
+        if (!_fake && !enoughMemory(purpose)) {
             return false;
         }
-        if (!online()) {
+        if (!_fake && !online()) {
             // Nothing is sent; the queue and journal stay as they are.
             _host.setErrorCode(Err.PHONE_NOT_CONNECTED);
             if (!Model.sameString(purpose, Liftosaur.REQ_KEY_TEST)) {
@@ -256,23 +385,11 @@ class LiftosaurSync {
             WatchUi.requestUpdate();
             return false;
         }
-        _responsePurpose = purpose;
-        _responseUploadId = uploadId;
-        _requestInFlight = true;
-        try {
-            Communications.makeWebRequest("https://www.liftosaur.com/api/v1" + path,
-                params, {
-                    :method => httpMethod,
-                    :headers => headers as Dictionary,
-                    :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON,
-                    :context => null,
-                    :maxBandwidth => 0
-                }, method(:onApiResponse));
+        if (transmit("https://www.liftosaur.com/api/v1" + path, httpMethod, params,
+            headers as Dictionary, Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON,
+            purpose, uploadId)) {
             return true;
-        } catch (error) {
-            _requestInFlight = false;
-            _responsePurpose = null;
-            _responseUploadId = null;
+        } else {
             var upload = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
                 Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS) ||
                 Model.sameString(purpose, Liftosaur.REQ_UPLOAD_FINISH);
@@ -286,6 +403,228 @@ class LiftosaurSync {
         }
     }
 
+    // Opens the one request and sends it; false when makeWebRequest threw (nothing is in flight
+    // then). The url is never logged.
+    private function transmit(url as String, httpMethod as Communications.HttpRequestMethod,
+                              params as Dictionary?, headers as Dictionary,
+                              responseType as Communications.HttpResponseContentType,
+                              purpose as String, uploadId as String?) as Boolean {
+        var ticket = new RequestTicket(openRequest(purpose, uploadId), self);
+        if (_fake) {
+            _fakeTicket = ticket;
+            if (isWebhookRequest(purpose)) {
+                _fakeRequest = {"url" => url, "headers" => headers, "body" => params,
+                    "responseType" => responseType};
+            }
+            startRequestTimer(purpose);
+            return true;
+        }
+        try {
+            Communications.makeWebRequest(url, params, {
+                    :method => httpMethod,
+                    :headers => headers,
+                    :responseType => responseType,
+                    :context => null,
+                    :maxBandwidth => 0
+                }, ticket.method(:onReply));
+            startRequestTimer(purpose);
+            return true;
+        } catch (error) {
+            endRequest();
+        }
+        return false;
+    }
+
+    private function isWebhookRequest(purpose as String?) as Boolean {
+        return Model.sameString(purpose, Liftosaur.REQ_WEBHOOK) ||
+            Model.sameString(purpose, Liftosaur.REQ_WEBHOOK_TEST);
+    }
+
+    // Its own url and headers: never apiHeaders(). The body is an empty object. The reply is asked
+    // as text: asked as JSON, anything else (even a plain 200) arrives as 404.
+    private function sendWebhook(url as String, purpose as String) as Boolean {
+        return transmit(url, Communications.HTTP_REQUEST_METHOD_POST, {},
+            WebhookLogic.headers(), Communications.HTTP_RESPONSE_CONTENT_TYPE_TEXT_PLAIN,
+            purpose, null);
+    }
+
+    // Sends the call that is due, once per run; true when a request is now in flight.
+    private function sendDueWebhook() as Boolean {
+        if (busy() || _hookTried || _host.workoutBusy()) {
+            return false;
+        }
+        var due = _store.loadHook();
+        if (due == null) {
+            return false;
+        }
+        var url = Prefs.webhookUrl();
+        if (!WebhookLogic.validUrl(url)) {
+            // The address was removed: the webhook is off.
+            _store.clearHook();
+            return false;
+        }
+        var now = Time.now().value();
+        var since = (due as Array)[0] as Number;
+        if (since > now || now - since > WebhookLogic.MAX_AGE_SEC) {
+            _store.clearHook();
+            webhookFailed("gave up after 7 days");
+            return false;
+        }
+        if (!_fake && !online()) {
+            // Nothing is sent and no attempt is counted.
+            scheduleRetry();
+            return false;
+        }
+        _hookTried = true;
+        return sendWebhook(url, Liftosaur.REQ_WEBHOOK);
+    }
+
+    private function webhookReplied(responseCode as Number) as Void {
+        var outcome = WebhookLogic.outcome(responseCode);
+        if (outcome == WebhookLogic.RETRY) {
+            var due = _store.loadHook();
+            if (due != null && responseCode != -104) {
+                _store.saveHook((due as Array)[0] as Number, ((due as Array)[1] as Number) + 1);
+            }
+            scheduleRetry();
+            return;
+        }
+        _store.clearHook();
+        if (outcome == WebhookLogic.DONE) {
+            LiftosaurLogic.saveHookProblem(null);
+            clearHookNotice();
+        } else {
+            webhookFailed(LiftosaurLogic.codeLabel(responseCode));
+        }
+        WatchUi.requestUpdate();
+    }
+
+    // Diagnostics always; Home only when the receiver is the one that creates the Garmin activity.
+    private function webhookFailed(label as String) as Void {
+        LiftosaurLogic.saveHookProblem(label);
+        if (!Prefs.saveGarminActivity()) {
+            _hookFailLabel = label;
+            showFailedWebhook();
+            WatchUi.requestUpdate();
+        }
+    }
+
+    // At launch: a failure that arrived after Home was last seen is shown again. Nothing is read
+    // while a Garmin activity is saved.
+    public function restoreWebhookNotice() as Void {
+        if (Prefs.saveGarminActivity() || !WebhookLogic.validUrl(Prefs.webhookUrl()) ||
+            _store.loadHook() != null) {
+            return;
+        }
+        _hookFailLabel = LiftosaurLogic.loadHookProblem();
+        showFailedWebhook();
+    }
+
+    // Anything else on Home (a failed upload or sync) wins.
+    private function showFailedWebhook() as Void {
+        if (_hookFailLabel != null && _host.errorCode() == Err.NONE) {
+            _host.setErrorCode(Err.WEBHOOK_FAILED);
+        }
+    }
+
+    private function clearHookNotice() as Void {
+        _hookFailLabel = null;
+        if (_host.errorCode() == Err.WEBHOOK_FAILED) {
+            _host.setErrorCode(Err.NONE);
+        }
+    }
+
+    // Only a response code is added: the text for giving up does not fit the Home line
+    // (Diagnostics has it).
+    public function webhookFailedNotice() as String {
+        var label = _hookFailLabel;
+        var code = label != null && (label.find("HTTP ") == 0 || label.find("CIQ ") == 0);
+        return "Garmin sync failed" + (code ? " · " + (label as String) : "");
+    }
+
+    // Settings → Test webhook: the same request, shown from handleApiResponse; hook.due is left
+    // alone. Returns an error message, or null when the request started.
+    public function testWebhook() as String? {
+        if (busy()) {
+            return "Busy, try again";
+        }
+        var url = Prefs.webhookUrl();
+        if (!WebhookLogic.validUrl(url)) {
+            return "No valid webhook URL";
+        }
+        if (!_fake && !online()) {
+            return "Phone not connected";
+        }
+        return sendWebhook(url, Liftosaur.REQ_WEBHOOK_TEST) ? null : "No connection";
+    }
+
+    // Marks a request in flight and returns its number (0: one is already open).
+    public function openRequest(purpose as String, uploadId as String?) as Number {
+        if (_requestInFlight) {
+            return 0;
+        }
+        _requestSeq++;
+        _responsePurpose = purpose;
+        _responseUploadId = uploadId;
+        _requestInFlight = true;
+        return _requestSeq;
+    }
+
+    private function startRequestTimer(purpose as String) as Void {
+        _requestDue = System.getTimer() + (Model.sameString(purpose, Liftosaur.REQ_KEY_TEST) ||
+            Model.sameString(purpose, Liftosaur.REQ_WEBHOOK_TEST) ?
+            LiftosaurLogic.KEY_TEST_TIMEOUT_MS : LiftosaurLogic.REQUEST_TIMEOUT_MS);
+        arm();
+    }
+
+    private function endRequest() as Void {
+        _requestInFlight = false;
+        _responsePurpose = null;
+        _responseUploadId = null;
+        _requestDue = null;
+        arm();
+    }
+
+    // Gives up on the open request. The order matters: cancelAllRequests() runs the pending
+    // callback (-1003) inside the call, so the request is ended and the number raised first.
+    private function closeRequest() as Void {
+        endRequest();
+        _requestSeq++;
+        if (_fake) {
+            // Does what Garmin does inside cancelAllRequests().
+            if (_fakeTicket != null) {
+                (_fakeTicket as RequestTicket).onReply(-1003, null);
+            }
+            return;
+        }
+        try {
+            // Frees Garmin's request queue.
+            Communications.cancelAllRequests();
+        } catch (error) {
+        }
+    }
+
+    // Timer target (public for method()): no callback came. Every write is idempotent, so this is
+    // handled like a -300 reply; the persisted job and journal are the source of truth.
+    public function requestTimedOut() as Void {
+        if (!_requestInFlight) {
+            return;
+        }
+        var purpose = _responsePurpose;
+        var uploadId = _responseUploadId;
+        closeRequest();
+        if (Model.sameString(purpose, Liftosaur.REQ_KEY_TEST) ||
+            Model.sameString(purpose, Liftosaur.REQ_WEBHOOK_TEST)) {
+            // Only while "Testing" is still shown; never push a screen over whatever came next.
+            if (WatchUi.getCurrentView()[0] instanceof FeedbackView) {
+                Navigator.replaceFeedback(LiftosaurLogic.KEY_TEST_TIMEOUT_TEXT);
+            }
+            pumpAsyncWork();
+            return;
+        }
+        handleApiResponse(purpose, uploadId, -300, null);
+    }
+
     // A sync reply is held whole while it is converted; with too little free memory the request
     // would end in a crash, so stop first with a recoverable error and a reason in Diagnostics.
     private function enoughMemory(purpose as String) as Boolean {
@@ -294,12 +633,6 @@ class LiftosaurSync {
             return true;
         }
         var free = System.getSystemStats().freeMemory;
-        if (LiftosaurLogic.enoughFree(purpose, free)) {
-            return true;
-        }
-        // The loaded routines are the big resident part: drop them and look again.
-        _host.releaseConfigCache();
-        free = System.getSystemStats().freeMemory;
         if (LiftosaurLogic.enoughFree(purpose, free)) {
             return true;
         }
@@ -319,8 +652,10 @@ class LiftosaurSync {
     }
 
     private function dropStaged() as Void {
-        if (_asyncTimer != null) {
-            (_asyncTimer as Timer.Timer).stop();
+        // A waiting upload map keeps its turn on the timer.
+        if (_mapPurpose == null) {
+            _asyncDue = null;
+            arm();
         }
         _stage = STAGE_NONE;
         _pendingRoutine = null;
@@ -330,13 +665,21 @@ class LiftosaurSync {
 
     // Steps staged by a reply handler; the host (tests) may run them without the timer.
     public function pendingSteps() as Number {
-        return _stage == STAGE_PROJECT ? 3 : (_stage == STAGE_ROUTINE ? 2 :
-            (_stage == STAGE_JOURNAL ? 1 : 0));
+        return (_mapPurpose == null ? 0 : 1) + (_stage == STAGE_PROJECT ? 3 :
+            (_stage == STAGE_ROUTINE ? 2 : (_stage == STAGE_JOURNAL ? 1 : 0)));
     }
 
-    // Runs the next staged commit (no request is sent). A failed commit ends the sync with
-    // ROUTINE_SYNC_SAVE_FAILED; the journal in the store is then still the last committed one.
+    // Runs the next staged step: the mapping of an upload reply (which may send the next
+    // request), else the next commit of the sync (no request is sent). A failed commit ends the
+    // sync with ROUTINE_SYNC_SAVE_FAILED; the journal in the store is then still the last
+    // committed one.
     public function runPendingStep() as Void {
+        if (_mapPurpose != null) {
+            Breadcrumb.enterForPurpose(_mapPurpose);
+            mapUploadReply();
+            Breadcrumb.leave();
+            return;
+        }
         Breadcrumb.enter(_stage == STAGE_PROJECT ? Breadcrumb.STEP_SYNC_DAY :
             (_stage == STAGE_ROUTINE ? Breadcrumb.STEP_ROUTINE_COMMIT : Breadcrumb.STEP_JOURNAL_COMMIT),
             Breadcrumb.week, Breadcrumb.day);
@@ -345,6 +688,10 @@ class LiftosaurSync {
     }
 
     private function runPendingStepBody() as Void {
+        if (_host.workoutBusy()) {
+            pauseForWorkout();
+            return;
+        }
         if (_stage == STAGE_PROJECT) {
             stepProjectRoutine();
         } else if (_stage == STAGE_ROUTINE) {
@@ -427,7 +774,79 @@ class LiftosaurSync {
         _journal = null;
         _routineSyncRunning = false;
         _host.setErrorCode(Err.ROUTINE_SYNC_SAVE_FAILED);
+        quietFailure();
         WatchUi.requestUpdate();
+    }
+
+    // An automatic sync that failed leaves Home as it was: the journal is dropped (committed
+    // routines in use stay) and only Diagnostics has the reason. A rejected key is still shown.
+    private function quietFailure() as Void {
+        if (!_quiet) {
+            return;
+        }
+        _quiet = false;
+        var code = _host.errorCode();
+        if (code == Err.PHONE_NOT_CONNECTED || code == Err.ROUTINE_SYNC_SAVE_FAILED) {
+            LiftosaurLogic.saveSyncProblem(Err.message(code));
+        }
+        var journal = _store.loadRoutineSync();
+        if (journal != null) {
+            abandonJournal(journal as Dictionary);
+        }
+        if (code != Err.LIFTOSAUR_UNAUTHORIZED && code != Err.SAVED_SETTINGS_ARE_DAMAGED) {
+            _host.setErrorCode(_codeBeforeQuiet);
+        }
+    }
+
+    // A workout is being started, is active or is being saved: no sync request, step or pivot runs
+    // until it is over. The journal stays; uploads go on.
+    public function pauseForWorkout() as Void {
+        _pausedByWorkout = true;
+        _syncRequested = false;
+        // No retry waits during a workout; saving it starts everything over.
+        if (_retryDue != null) {
+            _retryDue = null;
+            _retryDropped = true;
+        }
+        dropStaged();
+        _journal = null;
+        _routineSyncRunning = false;
+        if (_requestInFlight && isSyncRequest(_responsePurpose)) {
+            closeRequest();
+        }
+    }
+
+    // The workout did not start: the paused work goes on (from the timer, not from this call).
+    public function resumeAfterFailedStart() as Void {
+        if (!_pausedByWorkout || _host.workoutBusy()) {
+            return;
+        }
+        _pausedByWorkout = false;
+        var journal = _store.loadRoutineSync();
+        if (journal != null && !_syncHeld) {
+            runJournal(journal as Dictionary);
+        }
+        if (_routineSyncRunning || _refreshAfterUploads || _store.loadHook() != null) {
+            _uploadRequested = true;
+            scheduleAsyncWork();
+        }
+        if (_retryDropped) {
+            _retryDropped = false;
+            scheduleRetry();
+        }
+    }
+
+    private function isSyncRequest(purpose as String?) as Boolean {
+        return Model.sameString(purpose, Liftosaur.REQ_SYNC_NEXT) ||
+            Model.sameString(purpose, Liftosaur.REQ_SYNC_DAY);
+    }
+
+    private function runJournal(journal as Dictionary) as Void {
+        if (!_routineSyncRunning) {
+            _quiet = journal["auto"] == true;
+            _codeBeforeQuiet = _host.errorCode();
+        }
+        _routineSyncRunning = true;
     }
 
     // Drops the journal and the routines it committed that the stored config does not use.
@@ -443,7 +862,7 @@ class LiftosaurSync {
     }
 
     // A new journal in PHASE_FIRST (the first /workout/next is asked); false with the error set.
-    private function freshJournal() as Boolean {
+    private function freshJournal(automatic as Boolean) as Boolean {
         var config = _host.syncConfig();
         if (config == null) {
             return false;
@@ -455,6 +874,12 @@ class LiftosaurSync {
             "index" => 0,
             "routineIds" => []
         };
+        // syncConfig() may come without the routines, so ask for their ids.
+        _quiet = automatic && _host.routineIds().size() > 0;
+        if (_quiet) {
+            // Persisted, so a sync interrupted by leaving the app resumes quietly too.
+            journal["auto"] = true;
+        }
         if (!_store.commitPair("rsync", journal)) {
             _host.setErrorCode(Err.ROUTINE_SYNC_SAVE_FAILED);
             return false;
@@ -463,32 +888,52 @@ class LiftosaurSync {
         return true;
     }
 
+    // The user's "Sync routines": never quiet, and every queued upload is tried again.
     public function syncRoutines() as Boolean {
         if (liftosaurKey() == null) {
             _host.setErrorCode(Err.LIFTOSAUR_KEY_REQUIRED);
             WatchUi.requestUpdate();
             return false;
         }
-        if (_routineSyncRunning && _requestInFlight) {
-            return true;
+        _syncHeld = false;
+        _failedUploads = [];
+        _uploadNote = null;
+        _hookTried = false;
+        _syncRequested = false;
+        if (_routineSyncRunning && _requestInFlight && isSyncRequest(_responsePurpose)) {
+            if (!_quiet) {
+                return true;
+            }
+            closeRequest();
         }
+        return startRoutineSync(false);
+    }
+
+    private function startRoutineSync(automatic as Boolean) as Boolean {
         dropStaged();
         _journal = null;
+        _launchRefresh = false;
+        _pausedByWorkout = false;
+        _quiet = false;
+        _codeBeforeQuiet = _host.errorCode();
         var journal = _store.loadRoutineSync();
         if (_store.hasUnsupportedRecord() || _store.hasCorruptRecord()) {
             _host.setErrorCode(Err.ROUTINE_SYNC_SAVE_FAILED);
             return false;
         }
-        // A manual sync always restarts: a journal that keeps failing must not be resumed forever.
-        // Launch-time resume goes through retryUploads().
+        // A new sync always restarts: a journal that keeps failing must not be resumed forever.
+        // Launch-time resume goes through resumeUploads().
         if (journal != null) {
             abandonJournal(journal as Dictionary);
         }
-        if (!freshJournal()) {
+        if (!freshJournal(automatic)) {
+            quietFailure();
             return false;
         }
-        _host.setErrorCode(Err.NONE);
-        _notice = null;
+        if (!_quiet) {
+            _host.setErrorCode(Err.NONE);
+            _notice = null;
+        }
         _retryAttempt = 0;
         _refreshAfterUploads = false;
         _routineSyncRunning = true;
@@ -498,10 +943,71 @@ class LiftosaurSync {
         return true;
     }
 
-    // Called on launch, after a saved workout, and after a manual routine sync.
+    // Once at launch, before resumeUploads: nothing held here starts by itself.
+    public function holdAfterCrash(hold as Number) as Void {
+        if (hold == Breadcrumb.HOLD_SYNC) {
+            _syncHeld = true;
+            showStopped(Err.ROUTINE_SYNC_STOPPED_APP);
+        } else if (hold == Breadcrumb.HOLD_UPLOAD) {
+            _uploadHeld = true;
+            _uploadCrashed = true;
+            var ids = _store.loadUploadQueue();
+            if (ids != null && ids.size() == 0) {
+                releaseUploadHold();
+            } else {
+                showStopped(Err.WORKOUT_UPLOAD_STOPPED_APP);
+            }
+        }
+    }
+
+    private function showStopped(code as Number) as Void {
+        if (_host.errorCode() == Err.NONE || _host.errorCode() == Err.WEBHOOK_FAILED) {
+            _host.setErrorCode(code);
+        }
+    }
+
+    // An upload went through, or the user dropped it.
+    private function releaseUploadHold() as Void {
+        _uploadHeld = false;
+        if (_uploadCrashed) {
+            _uploadCrashed = false;
+            Breadcrumb.clearLast();
+        }
+    }
+
+    // The user's retry: also starts a held upload.
     public function retryUploads() as Void {
+        _uploadHeld = false;
+        restartUploads();
+    }
+
+    // At launch and after a saved workout. The first request goes out from the timer: these
+    // callbacks have no room left to load a queued job.
+    public function resumeUploads() as Void {
+        _deferPump = true;
+        restartUploads();
+        _deferPump = false;
+    }
+
+    private function restartUploads() as Void {
         _retryAttempt = 0;
+        _retryDropped = false;
+        _failedUploads = [];
+        _hookTried = false;
         resumeWork();
+    }
+
+    // At launch: routines older than the refresh age are synced once the queued uploads are done.
+    public function launchRefresh(now as Number) as Void {
+        if (_syncHeld || liftosaurKey() == null || _host.workoutBusy() || _store.loadRoutineSync() != null ||
+            !(_fake || online()) || !LiftosaurLogic.refreshDue(LiftosaurLogic.loadSyncTime(), now)) {
+            return;
+        }
+        _refreshAfterUploads = true;
+        _launchRefresh = true;
+        _uploadRequested = true;
+        // Not from onStart itself: the launch callback stays as light as before.
+        scheduleAsyncWork();
     }
 
     private function resumeWork() as Void {
@@ -509,10 +1015,24 @@ class LiftosaurSync {
         var journal = _store.loadRoutineSync();
         if (_store.hasUnsupportedRecord() || _store.hasCorruptRecord()) {
             _host.setErrorCode(Err.ROUTINE_SYNC_SAVE_FAILED);
-        } else if (journal != null) {
-            _routineSyncRunning = true;
+        } else if (_host.workoutBusy()) {
+            _pausedByWorkout = true;
+        } else if (journal != null && !_syncHeld) {
+            if (_pausedByWorkout && pendingUploadCount() > 0) {
+                // The finished workout goes first; the refresh after it replaces this journal, so
+                // there is one sync, not two.
+                _refreshAfterUploads = true;
+                _launchRefresh = journal["auto"] == true;
+            } else {
+                _pausedByWorkout = false;
+                runJournal(journal as Dictionary);
+            }
         }
-        pumpAsyncWork();
+        if (_deferPump) {
+            scheduleAsyncWork();
+        } else {
+            pumpAsyncWork();
+        }
     }
 
     public function pendingUploadCount() as Number {
@@ -520,15 +1040,31 @@ class LiftosaurSync {
         return ids == null ? 0 : ids.size();
     }
 
-    // True when the head upload has stopped on an error (blocked, mapping, program error...).
-    public function hasStuckUpload() as Boolean {
+    // The first queued upload that stopped on an error (blocked, mapping, program error...).
+    private function stuckUpload() as Dictionary? {
         var ids = _store.loadUploadQueue();
-        if (ids == null || ids.size() == 0) {
-            return false;
+        if (_uploadHeld && ids != null && ids.size() > 0) {
+            return _store.peekUpload(ids[0] as String);
         }
-        var job = _store.loadUpload(ids[0] as String);
-        return job != null && (Model.sameString(job["state"], Liftosaur.STATE_BLOCKED) ||
-            job["lastError"] != null);
+        for (var i = 0; ids != null && i < ids.size(); i++) {
+            // State and error only: the job is validated when the queue loads it.
+            var job = _store.peekUpload(ids[i] as String);
+            if (job != null && (Model.sameString(job["state"], Liftosaur.STATE_BLOCKED) ||
+                job["lastError"] != null)) {
+                return job;
+            }
+        }
+        return null;
+    }
+
+    public function hasStuckUpload() as Boolean {
+        return stuckUpload() != null;
+    }
+
+    // Workout name of the upload "Skip this upload" acts on; null when none is stuck.
+    public function stuckUploadName() as String? {
+        var job = stuckUpload();
+        return job == null ? null : (job as Dictionary)["name"] as String;
     }
 
     // Session id -> "done" | "skipped" | "pending" for the History screen (two small reads).
@@ -545,31 +1081,36 @@ class LiftosaurSync {
         return _store.loadUploadQueue() == null;
     }
 
-    // Retires the head upload; the local history of that workout is kept.
+    // Retires the stuck upload; the local history of that workout is kept.
     public function skipUpload() as Boolean {
-        var ids = _store.loadUploadQueue();
-        if (_requestInFlight || ids == null || ids.size() == 0) {
+        var job = stuckUpload();
+        if (busy() || job == null) {
             return false;
         }
-        _store.markUploadStatus(ids[0] as String, Liftosaur.STATUS_SKIPPED);
-        if (!_store.removeUploadFromQueue(ids[0] as String)) {
+        var id = (job as Dictionary)["sessionId"] as String;
+        _store.markUploadStatus(id, Liftosaur.STATUS_SKIPPED);
+        if (!_store.removeUploadFromQueue(id)) {
             return false;
         }
+        releaseUploadHold();
+        _failedUploads = [];
         _uploadRequested = false;
         _host.setErrorCode(Err.NONE);
-        _notice = "Upload skipped";
+        setNotice("Upload skipped");
         WatchUi.requestUpdate();
         return true;
     }
 
     public function clearUploadQueue() as Boolean {
-        if (_requestInFlight) {
+        if (busy()) {
             return false;
         }
         _store.clearUploadQueue(true);
+        releaseUploadHold();
+        _failedUploads = [];
         _uploadRequested = false;
         _host.setErrorCode(Err.NONE);
-        _notice = "Upload queue cleared";
+        setNotice("Upload queue cleared");
         WatchUi.requestUpdate();
         return true;
     }
@@ -579,19 +1120,29 @@ class LiftosaurSync {
         if (_routineSyncRunning) {
             return "Syncing…";
         }
-        return _uploadRequested && _requestInFlight ? "Uploading…" : null;
+        // The webhook is silent: Home and the summary stay usable while it is out.
+        return _uploadRequested && busy() && !isWebhookRequest(_responsePurpose) ?
+            "Uploading…" : null;
     }
 
     public function infoNotice() as String? {
-        return _notice;
+        return _uploadNote != null ? _uploadNote : _notice;
     }
 
     // One-shot timer target: continue sync/upload work outside the response callback.
     public function continueAsyncWork() as Void {
-        if (_stage != STAGE_NONE) {
+        _asyncDue = null;
+        if (pendingSteps() > 0) {
             runPendingStep();
-            if (_stage != STAGE_NONE) {
+            if (pendingSteps() > 0) {
                 scheduleAsyncWork();
+                return;
+            }
+        }
+        if (_syncRequested) {
+            _syncRequested = false;
+            if (!_host.workoutBusy() && !_requestInFlight) {
+                syncRoutines();
                 return;
             }
         }
@@ -599,15 +1150,12 @@ class LiftosaurSync {
     }
 
     private function scheduleAsyncWork() as Void {
-        if (_asyncTimer == null) {
-            _asyncTimer = new Timer.Timer();
-        }
-        (_asyncTimer as Timer.Timer).stop();
-        (_asyncTimer as Timer.Timer).start(method(:continueAsyncWork), 150, false);
+        _asyncDue = System.getTimer() + 150;
+        arm();
     }
 
     private function pumpAsyncWork() as Void {
-        if (_requestInFlight || _stage != STAGE_NONE) {
+        if (busy() || _stage != STAGE_NONE) {
             return;
         }
         if (_routineSyncRunning) {
@@ -621,10 +1169,16 @@ class LiftosaurSync {
         if (!_routineSyncRunning || _requestInFlight) {
             return;
         }
+        if (_host.workoutBusy()) {
+            pauseForWorkout();
+            pumpAsyncWork();
+            return;
+        }
         var journal = syncJournal();
         if (journal == null) {
             _routineSyncRunning = false;
             _host.setErrorCode(Err.ROUTINE_SYNC_SAVE_FAILED);
+            quietFailure();
             WatchUi.requestUpdate();
             pumpAsyncWork();
             return;
@@ -633,6 +1187,7 @@ class LiftosaurSync {
         if (settled < 0) {
             _routineSyncRunning = false;
             _journal = null;
+            quietFailure();
             WatchUi.requestUpdate();
             pumpAsyncWork();
             return;
@@ -641,6 +1196,7 @@ class LiftosaurSync {
             _store.deletePair("rsync");
             _journal = null;
             _routineSyncRunning = false;
+            _quiet = false;
             _uploadRequested = true;
             WatchUi.requestUpdate();
             pumpAsyncWork();
@@ -671,6 +1227,7 @@ class LiftosaurSync {
                 query as Dictionary?, false, purpose, null)) {
                 _routineSyncRunning = false;
                 _journal = null;
+                quietFailure();
                 pumpAsyncWork();
             }
             return;
@@ -685,6 +1242,7 @@ class LiftosaurSync {
             }
             _routineSyncRunning = false;
             _journal = null;
+            quietFailure();
             WatchUi.requestUpdate();
             pumpAsyncWork();
             return;
@@ -696,12 +1254,20 @@ class LiftosaurSync {
         _routineSyncRunning = false;
         _journal = null;
         _host.setErrorCode(Err.NONE);
-        Breadcrumb.clearLast();
+        LiftosaurLogic.saveSyncTime(Time.now().value());
+        // While uploads are held the record still has to hold them at the next launch.
+        if (!_uploadHeld) {
+            _uploadCrashed = false;
+            Breadcrumb.clearLast();
+        }
         _retryAttempt = 0;
         var skipped = journal["skipCount"] instanceof Number ? journal["skipCount"] as Number : 0;
-        _notice = "Synced " + (journal["routineIds"] as Array).size().toString() +
-            ((journal["routineIds"] as Array).size() == 1 ? " day" : " days") +
-            (skipped > 0 ? ", " + skipped.toString() + " skipped" : "");
+        if (!_quiet) {
+            _notice = "Synced " + (journal["routineIds"] as Array).size().toString() +
+                ((journal["routineIds"] as Array).size() == 1 ? " day" : " days") +
+                (skipped > 0 ? ", " + skipped.toString() + " skipped" : "");
+        }
+        _quiet = false;
         _uploadRequested = true;
         WatchUi.requestUpdate();
         pumpAsyncWork();
@@ -711,9 +1277,10 @@ class LiftosaurSync {
     // sync (they were committed before the journal pointed past them), so only the unused ones are
     // dropped and the sync starts again from PHASE_FIRST.
     private function restartRoutineSync(journal as Dictionary) as Void {
+        var automatic = _quiet;
         abandonJournal(journal);
         _journal = null;
-        if (!freshJournal()) {
+        if (!freshJournal(automatic)) {
             _routineSyncRunning = false;
             WatchUi.requestUpdate();
             pumpAsyncWork();
@@ -742,7 +1309,6 @@ class LiftosaurSync {
     }
 
     private function syncRequestFailed(responseCode as Number, data as Object?) as Void {
-        _routineSyncRunning = false;
         _journal = null;
         var transport = LiftosaurLogic.transportError(responseCode);
         _failLabel = LiftosaurLogic.codeLabel(responseCode);
@@ -751,9 +1317,12 @@ class LiftosaurSync {
             Err.ROUTINE_SYNC_RESPONSE_TOO_LARGE :
             ((responseCode == 401 || responseCode == 403) ? Err.LIFTOSAUR_UNAUTHORIZED :
                 (transport != Err.NONE ? transport : Err.ROUTINE_SYNC_REQUEST_FAILED)));
+        // Before the sync is marked stopped: a quiet one schedules no retry.
         if (transport != Err.NONE) {
             scheduleRetry();
         }
+        _routineSyncRunning = false;
+        quietFailure();
         WatchUi.requestUpdate();
         pumpAsyncWork();
     }
@@ -897,26 +1466,40 @@ class LiftosaurSync {
         }
         var ids = _store.loadUploadQueue();
         if (ids == null || _store.hasUnsupportedRecord() || _store.hasCorruptRecord()) {
-            _uploadRequested = false;
+            stopQueue();
             _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
             WatchUi.requestUpdate();
             return;
         }
-        if (ids.size() == 0) {
-            _uploadRequested = false;
-            if (_refreshAfterUploads && !_host.hasPendingFinalization() && !_host.hasActiveSession() &&
-                liftosaurKey() != null) {
-                _refreshAfterUploads = false;
-                syncRoutines();
+        var next = null;
+        for (var i = 0; !_uploadHeld && i < ids.size() && next == null; i++) {
+            if (!UploadLogic.containsString(_failedUploads, ids[i])) {
+                next = ids[i];
+            }
+        }
+        if (next == null) {
+            // Nothing left to send: the webhook goes before the refresh (the app is often closed
+            // right after a workout). Its reply comes back here.
+            if (sendDueWebhook()) {
                 return;
             }
-            if (_host.errorCode() == Err.WORKOUT_UPLOAD_FAILED || _host.errorCode() == Err.WORKOUT_UPLOAD_BLOCKED) {
+            _uploadRequested = false;
+            if (_refreshAfterUploads && !_syncHeld && !_host.workoutBusy() && liftosaurKey() != null) {
+                _refreshAfterUploads = false;
+                startRoutineSync(_launchRefresh);
+                return;
+            }
+            if (ids.size() > 0) {
+                showFailedUpload(ids[0] as String);
+            } else if (_host.errorCode() == Err.WORKOUT_UPLOAD_FAILED ||
+                _host.errorCode() == Err.WORKOUT_UPLOAD_BLOCKED) {
                 _host.setErrorCode(Err.NONE);
             }
+            showFailedWebhook();
             WatchUi.requestUpdate();
             return;
         }
-        var id = ids[0] as String;
+        var id = next as String;
         var job = findQueuedUpload(id);
         if (job == null || _store.hasUnsupportedRecord() || _store.hasCorruptRecord()) {
             _uploadRequested = false;
@@ -939,7 +1522,7 @@ class LiftosaurSync {
             unblocked["state"] = unblocked["setsBody"] instanceof Dictionary ?
             Liftosaur.STATE_SETS : Liftosaur.STATE_START;
             unblocked.remove("lastError");
-            if (!_store.saveUpload(unblocked)) {
+            if (!_store.saveUploadChecked(unblocked)) {
                 _uploadRequested = false;
                 _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
                 return;
@@ -948,13 +1531,12 @@ class LiftosaurSync {
         }
         var key = liftosaurKey();
         if (key == null) {
-            _uploadRequested = false;
             _host.setErrorCode(Err.LIFTOSAUR_KEY_REQUIRED);
+            stopQueue();
             WatchUi.requestUpdate();
             return;
         }
-        if (_host.errorCode() == Err.WORKOUT_UPLOAD_FAILED || _host.errorCode() == Err.WORKOUT_UPLOAD_BLOCKED ||
-            _host.errorCode() == Err.WORKOUT_UPLOAD_PROGRAM_ERROR || _host.errorCode() == Err.WORKOUT_UPLOAD_MAPPING) {
+        if (isUploadError(_host.errorCode())) {
             _host.setErrorCode(Err.NONE);
         }
         _notice = null;
@@ -992,29 +1574,81 @@ class LiftosaurSync {
         }
     }
 
+    private function isUploadError(code as Number) as Boolean {
+        return code == Err.WORKOUT_UPLOAD_FAILED || code == Err.WORKOUT_UPLOAD_BLOCKED ||
+            code == Err.WORKOUT_UPLOAD_PROGRAM_ERROR || code == Err.WORKOUT_UPLOAD_MAPPING ||
+            code == Err.WORKOUT_UPLOAD_RESPONSE_TOO_LARGE || code == Err.WORKOUT_UPLOAD_STOPPED_APP;
+    }
+
+    // Only failed jobs are left: the first one's error goes (back) on Home, unless something else
+    // (a failed refresh, say) is being reported.
+    private function showFailedUpload(id as String) as Void {
+        if (_host.errorCode() != Err.NONE && _host.errorCode() != Err.WEBHOOK_FAILED &&
+            !isUploadError(_host.errorCode())) {
+            return;
+        }
+        var job = _store.peekUpload(id);
+        if (job != null) {
+            _host.setErrorCode(_uploadHeld ? Err.WORKOUT_UPLOAD_STOPPED_APP :
+                LiftosaurLogic.uploadErrorCode(job as Dictionary));
+        }
+    }
+
+    // True when this failure cannot have left a workout open in Liftosaur: the preview only reads,
+    // and a start the server refused created nothing. Anything else (sets, finish, the resume
+    // start, an unreadable start reply) may, and the next job would then be answered 409.
+    private function noWorkoutOpen(purpose as String?, responseCode as Number) as Boolean {
+        return Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW) ||
+            (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) &&
+                responseCode >= 400 && responseCode <= 499);
+    }
+
+    // The queue stops for good (not for a retry): the webhook of a workout uploaded before is
+    // not held back by it.
+    private function stopQueue() as Void {
+        _uploadRequested = false;
+        sendDueWebhook();
+    }
+
+    // A final answer about this one job: it stays queued with its error, the others go on.
+    private function continueAfterFailed(id as String) as Void {
+        _failedUploads.add(id);
+        WatchUi.requestUpdate();
+        pumpAsyncWork();
+    }
+
     private function markUploadBlocked(id as String, job as Dictionary,
                                        detail as String?) as Void {
         var blocked = SessionLogic.copyDictionary(job);
         blocked["state"] = Liftosaur.STATE_BLOCKED;
         blocked["lastError"] = detail == null ? Liftosaur.ERR_ALREADY_ACTIVE : detail;
-        if (!_store.saveUpload(blocked)) {
+        if (!_store.saveUploadChecked(blocked)) {
             _uploadRequested = false;
             _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
             WatchUi.requestUpdate();
             return;
         }
-        _uploadRequested = false;
         _host.setErrorCode(Err.WORKOUT_UPLOAD_BLOCKED);
+        stopQueue();
         WatchUi.requestUpdate();
     }
 
     // Permanent mismatch (program changed): stays queued but is not "blocked" by an open workout.
-    private function markUploadMismatch(id as String, job as Dictionary) as Void {
+    private function markUploadMismatch(id as String, job as Dictionary, goOn as Boolean) as Void {
         var failed = SessionLogic.copyDictionary(job);
         failed["lastError"] = Liftosaur.ERR_PROGRAM_CHANGED;
-        _uploadRequested = false;
-        _host.setErrorCode(_store.saveUpload(failed) ? Err.WORKOUT_UPLOAD_MAPPING :
-            Err.UPLOAD_QUEUE_DAMAGED);
+        if (!_store.saveUploadChecked(failed)) {
+            _uploadRequested = false;
+            _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
+            WatchUi.requestUpdate();
+            return;
+        }
+        _host.setErrorCode(Err.WORKOUT_UPLOAD_MAPPING);
+        if (goOn) {
+            continueAfterFailed(id);
+            return;
+        }
+        stopQueue();
         WatchUi.requestUpdate();
     }
 
@@ -1024,8 +1658,14 @@ class LiftosaurSync {
         done.remove("setsBody");
         done.remove("lastError");
         _store.markUploadStatus(id, Liftosaur.STATE_DONE);
+        releaseUploadHold();
         _retryAttempt = 0;
-        if (!_store.saveUpload(done) || !_store.removeUploadFromQueue(id)) {
+        _hookTried = false;
+        clearHookNotice();
+        if (WebhookLogic.validUrl(Prefs.webhookUrl())) {
+            _store.saveHook(Time.now().value(), 0);
+        }
+        if (!_store.saveUploadChecked(done) || !_store.removeUploadFromQueue(id)) {
             _uploadRequested = false;
             _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
             WatchUi.requestUpdate();
@@ -1033,12 +1673,21 @@ class LiftosaurSync {
         }
         _host.setErrorCode(Err.NONE);
         _notice = "Workout uploaded";
+        noteMissed(job);
         WatchUi.requestUpdate();
-        var remaining = _store.loadUploadQueue();
-        if (remaining != null && remaining.size() == 0 && !_routineSyncRunning) {
+        // Runs once no job is left to try.
+        if (!_routineSyncRunning) {
             _refreshAfterUploads = true;
         }
         pumpAsyncWork();
+    }
+
+    // Exercises Liftosaur's plan no longer has were left out of this upload: say so.
+    private function noteMissed(job as Dictionary) as Void {
+        var missed = job["missed"];
+        var some = missed instanceof Array && (missed as Array).size() > 0;
+        _uploadNote = some ? LiftosaurLogic.missedNotice((missed as Array).size()) : null;
+        LiftosaurLogic.saveUploadProblem(some ? LiftosaurLogic.missedDetail(missed as Array) : null);
     }
 
     private function postUploadSets(id as String, job as Dictionary) as Void {
@@ -1054,7 +1703,8 @@ class LiftosaurSync {
     }
 
     private function uploadFailed(responseCode as Number, data as Object?,
-                                  uploadId as String?, job as Dictionary?) as Void {
+                                  uploadId as String?, job as Dictionary?,
+                                  goOn as Boolean) as Void {
         var code = errorCodeFrom(data);
         if (code != null && Model.sameString(code, Liftosaur.ERR_ALREADY_ACTIVE)) {
             if (uploadId != null && job != null) {
@@ -1066,14 +1716,13 @@ class LiftosaurSync {
             var failed = SessionLogic.copyDictionary(job as Dictionary);
             failed["lastError"] = code != null && (code as String).length() <= 48 ?
                 code as String : "http-" + responseCode.toString();
-            if (!_store.saveUpload(failed)) {
+            if (!_store.saveUploadChecked(failed)) {
                 _uploadRequested = false;
                 _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
                 WatchUi.requestUpdate();
                 return;
             }
         }
-        _uploadRequested = false;
         var transport = LiftosaurLogic.transportError(responseCode);
         _host.setErrorCode((responseCode == 401 || responseCode == 403) ? Err.LIFTOSAUR_UNAUTHORIZED :
             ((responseCode == -402 || responseCode == -403) ? Err.WORKOUT_UPLOAD_RESPONSE_TOO_LARGE :
@@ -1082,17 +1731,32 @@ class LiftosaurSync {
                     (transport != Err.NONE ? transport : Err.WORKOUT_UPLOAD_FAILED))));
         if (transport != Err.NONE) {
             scheduleRetry();
+        } else if (goOn && responseCode != 401 && responseCode != 403 && uploadId != null &&
+            job != null) {
+            continueAfterFailed(uploadId as String);
+            return;
+        }
+        // The key, the link or the server (the others would fail the same way), or a workout that
+        // may still be open in Liftosaur.
+        if (transport != Err.NONE) {
+            // The webhook waits for the retry.
+            _uploadRequested = false;
+        } else {
+            stopQueue();
         }
         WatchUi.requestUpdate();
     }
 
-    public function onApiResponse(responseCode as Number,
-                                  data as Dictionary or String or PersistedContent.Iterator or Null) as Void {
+    // Reply of the request with this number (from its RequestTicket).
+    public function onApiReply(responseCode as Number,
+                               data as Dictionary or String or PersistedContent.Iterator or Null,
+                               number as Number) as Void {
+        if (!_requestInFlight || number != _requestSeq) {
+            return;
+        }
         var purpose = _responsePurpose;
         var uploadId = _responseUploadId;
-        _requestInFlight = false;
-        _responsePurpose = null;
-        _responseUploadId = null;
+        endRequest();
         handleApiResponse(purpose, uploadId, responseCode, data);
     }
 
@@ -1114,13 +1778,31 @@ class LiftosaurSync {
             return;
         }
         var ok = responseCode >= 200 && responseCode < 300;
+        if (Model.sameString(purpose, Liftosaur.REQ_WEBHOOK)) {
+            webhookReplied(responseCode);
+            pumpAsyncWork();
+            return;
+        }
+        if (Model.sameString(purpose, Liftosaur.REQ_WEBHOOK_TEST)) {
+            if (WebhookLogic.outcome(responseCode) == WebhookLogic.DONE) {
+                LiftosaurLogic.saveHookProblem(null);
+                clearHookNotice();
+            }
+            Navigator.replaceFeedback(WebhookLogic.testText(responseCode));
+            pumpAsyncWork();
+            return;
+        }
         if (Model.sameString(purpose, Liftosaur.REQ_KEY_TEST)) {
             keyTestDone(responseCode, data);
             pumpAsyncWork();
             return;
         }
-        if (Model.sameString(purpose, Liftosaur.REQ_SYNC_NEXT) ||
-            Model.sameString(purpose, Liftosaur.REQ_SYNC_DAY)) {
+        if (isSyncRequest(purpose)) {
+            if (_host.workoutBusy()) {
+                pauseForWorkout();
+                pumpAsyncWork();
+                return;
+            }
             if (!ok) {
                 if (Model.sameString(purpose, Liftosaur.REQ_SYNC_DAY) && _stage == STAGE_NONE &&
                     probeEnded(responseCode, data)) {
@@ -1142,7 +1824,6 @@ class LiftosaurSync {
             } else if (!_routineSyncRunning) {
                 _journal = null;
             }
-            _host.releaseConfigCache();
             var parseStart = System.getTimer();
             var accepted = Model.sameString(purpose, Liftosaur.REQ_SYNC_NEXT) ?
                 routineNextReceived(data) : routineDayReceived(data);
@@ -1155,6 +1836,7 @@ class LiftosaurSync {
                     LiftosaurLogic.saveSyncProblem(_problem == null ? "Reply rejected" : _problem);
                 }
                 _problem = null;
+                quietFailure();
                 WatchUi.requestUpdate();
                 pumpAsyncWork();
                 return;
@@ -1171,6 +1853,16 @@ class LiftosaurSync {
             (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS) ||
              Model.sameString(purpose, Liftosaur.REQ_UPLOAD_FINISH))) {
             ok = true;
+        }
+        if (ok && uploadId != null && (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS))) {
+            // Checking the reply and mapping the job onto it are too much for one callback.
+            _mapPurpose = purpose;
+            _mapUploadId = uploadId;
+            _mapReply = Model.validLiftosaurWorkout(data) ? data : null;
+            scheduleAsyncWork();
+            return;
         }
         var job = uploadId == null ? null : _store.loadUpload(uploadId as String);
         if (job == null || _store.hasUnsupportedRecord() || _store.hasCorruptRecord()) {
@@ -1196,51 +1888,14 @@ class LiftosaurSync {
         }
         if (!ok) {
             uploadFailed(responseCode, data, uploadId,
-                job instanceof Dictionary ? job as Dictionary : null);
+                job instanceof Dictionary ? job as Dictionary : null,
+                noWorkoutOpen(purpose, responseCode));
             return;
         }
-        if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW)) {
-            if (!UploadLogic.previewMaps(job as Dictionary, data)) {
-                markUploadMismatch(uploadId as String, job as Dictionary);
-                return;
-            }
-            if (!makeApiRequest("/workout/start", Communications.HTTP_REQUEST_METHOD_POST,
-                UploadLogic.startBody(job as Dictionary), true, Liftosaur.REQ_UPLOAD_START, uploadId)) {
-                _uploadRequested = false;
-                WatchUi.requestUpdate();
-            }
-            return;
-        }
-        if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
-            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS)) {
-            var started = UploadLogic.withStartedWorkout(job as Dictionary, data);
-            if (started == null) {
-                markUploadMismatch(uploadId as String, job as Dictionary);
-                return;
-            }
-            if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS)) {
-                var resumed = SessionLogic.copyDictionary(started as Dictionary);
-                resumed["state"] = Liftosaur.STATE_SETS;
-                resumed["setsBody"] = (job as Dictionary)["setsBody"];
-                started = resumed;
-            }
-            (started as Dictionary).remove("lastError");
-            if (!_store.saveUpload(started as Dictionary)) {
-                _uploadRequested = false;
-                _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
-                return;
-            }
-            if (Model.sameString(started["state"], Liftosaur.STATE_SETS)) {
-                postUploadSets(uploadId as String, started as Dictionary);
-                return;
-            }
-            _host.setErrorCode(Err.NONE);
-            pumpAsyncWork();
-            return;
-        } else if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS)) {
+        if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS)) {
             var done = UploadLogic.setsDone(job as Dictionary);
             (done as Dictionary).remove("lastError");
-            if (!_store.saveUpload(done as Dictionary)) {
+            if (!_store.saveUploadChecked(done as Dictionary)) {
                 _uploadRequested = false;
                 _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
                 return;
@@ -1254,8 +1909,62 @@ class LiftosaurSync {
         pumpAsyncWork();
     }
 
-    public function enqueueFinalWorkout(ended as Dictionary) as Boolean {
-        var made = UploadLogic.makeJob(ended);
+    // The staged half of a preview or start reply. The reply was checked in the web callback
+    // (null: rejected), and the job is validated by its load.
+    private function mapUploadReply() as Void {
+        var purpose = _mapPurpose;
+        var id = _mapUploadId as String;
+        var reply = _mapReply;
+        _mapPurpose = null;
+        _mapUploadId = null;
+        _mapReply = null;
+        var job = _store.loadUpload(id);
+        if (job == null || _store.hasUnsupportedRecord() || _store.hasCorruptRecord()) {
+            _uploadRequested = false;
+            _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
+            WatchUi.requestUpdate();
+            return;
+        }
+        var preview = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW);
+        var mapped = reply == null ? null :
+            UploadLogic.mapChecked(job as Dictionary, reply, !preview);
+        reply = null;
+        if (mapped == null) {
+            // After a start that succeeded Liftosaur has this workout open: the queue stops.
+            markUploadMismatch(id, job as Dictionary, preview);
+            return;
+        }
+        if (preview) {
+            if (!makeApiRequest("/workout/start", Communications.HTTP_REQUEST_METHOD_POST,
+                UploadLogic.startBody(job as Dictionary), true, Liftosaur.REQ_UPLOAD_START, id)) {
+                _uploadRequested = false;
+                WatchUi.requestUpdate();
+            }
+            return;
+        }
+        var started = mapped as Dictionary;
+        if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS)) {
+            started = SessionLogic.copyDictionary(started);
+            started["state"] = Liftosaur.STATE_SETS;
+            started["setsBody"] = (job as Dictionary)["setsBody"];
+        }
+        started.remove("lastError");
+        if (!_store.saveUploadChecked(started)) {
+            _uploadRequested = false;
+            _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
+            return;
+        }
+        if (Model.sameString(started["state"], Liftosaur.STATE_SETS)) {
+            postUploadSets(id, started);
+            return;
+        }
+        _host.setErrorCode(Err.NONE);
+        pumpAsyncWork();
+    }
+
+    // Queues the job UploadLogic.makeJob made of a finished workout (making it is a callback of
+    // its own). Idempotent: the same session id reuses a saved job.
+    public function enqueueFinalJob(made as Dictionary?) as Boolean {
         if (made == null) {
             return true; // Not a Liftosaur routine day, or no completed mapped sets.
         }
@@ -1294,7 +2003,7 @@ class LiftosaurSync {
         }
         // The job is durable before the queue manifest can reference it. If the manifest write
         // fails, finalization remains active and the same session id reuses the saved job.
-        if (existing == null && !_store.saveUpload(job as Dictionary)) {
+        if (existing == null && !_store.saveUploadChecked(job as Dictionary)) {
             _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
             return false;
         }

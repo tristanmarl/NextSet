@@ -46,10 +46,11 @@ class SummaryView extends WatchUi.View {
         }
         var unresolved = hasUnresolvedActivity();
         var sync = !unresolved && getApp().controller().syncActionable();
-        drawStatus(dc, current, h * (sync ? 78 : 81) / 100, caption);
+        drawStatus(dc, current, h * (sync ? 78 : 81) / 100, caption, sync);
         if (sync) {
             // The one place where words for an action earn their place.
-            dc.setColor(Graphics.COLOR_GREEN, Graphics.COLOR_BLACK);
+            // Transparent: the box must not clip a two-line problem above.
+            dc.setColor(Graphics.COLOR_GREEN, Graphics.COLOR_TRANSPARENT);
             var y = h * 89 / 100;
             var label = "START: Sync to Liftosaur";
             // The long text only where the round screen is wide enough at this height.
@@ -69,12 +70,14 @@ class SummaryView extends WatchUi.View {
 
     // "✓ Garmin  ✓ Liftosaur" when both are fine; otherwise the first problem in words (red).
     private function drawStatus(dc as Dc, session as Dictionary, y as Number,
-                                font as Graphics.FontType) as Void {
+                                font as Graphics.FontType, sync as Boolean) as Void {
         var fit = session["fitState"];
         var garminOk = Model.sameString(fit, "saved") || Model.sameString(fit, "segment_saved");
+        // "off": no Garmin activity was wanted; only the Liftosaur part is shown.
+        var recorded = !Model.sameString(fit, "off");
         var unknown = session["fitUnknownSegments"];
         var problem = null;
-        if (!garminOk) {
+        if (recorded && !garminOk) {
             problem = activityLabel(fit);
         } else if (unknown instanceof Number && unknown > 0) {
             problem = "One Garmin part unknown";
@@ -82,33 +85,66 @@ class SummaryView extends WatchUi.View {
         var upload = getApp().controller().uploadSummary();
         var uploadIcon = upload == null ? null : (upload as Dictionary)["icon"] as String;
         if (problem == null && uploadIcon != null && Model.sameString(uploadIcon, "cross")) {
-            problem = (upload as Dictionary)["text"] as String;
+            // Hold UP does nothing on this screen, so its "MENU …" hint is left out.
+            problem = LiftosaurLogic.withoutMenuHint((upload as Dictionary)["text"] as String);
         }
         if (problem != null) {
-            dc.setColor(Graphics.COLOR_RED, Graphics.COLOR_BLACK);
-            dc.drawText(dc.getWidth() / 2, y, font, problem as String,
-                Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            drawProblem(dc, problem as String, y, font, sync);
             dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
             return;
         }
         var s = Icons.unit(dc);
-        var left = "Garmin";
+        var left = recorded ? "Garmin" : null;
         var right = upload == null ? null : "Liftosaur";
         var gap = s * 4;
-        var leftWidth = s * 3 + dc.getTextWidthInPixels(left, font);
+        var leftWidth = left == null ? 0 : s * 3 + dc.getTextWidthInPixels(left as String, font);
         var rightWidth = right == null ? 0 : s * 3 + dc.getTextWidthInPixels(right as String, font);
-        var x = (dc.getWidth() - leftWidth - (right == null ? 0 : gap + rightWidth)) / 2;
-        Icons.check(dc, x + s, y, s, Graphics.COLOR_GREEN);
-        dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_BLACK);
-        dc.drawText(x + s * 3, y, font, left, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        var both = left != null && right != null;
+        var x = (dc.getWidth() - leftWidth - rightWidth - (both ? gap : 0)) / 2;
+        if (left != null) {
+            Icons.check(dc, x + s, y, s, Graphics.COLOR_GREEN);
+            dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_BLACK);
+            dc.drawText(x + s * 3, y, font, left as String,
+                Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        }
         if (right != null) {
-            x += leftWidth + gap;
+            x += leftWidth + (both ? gap : 0);
             drawUploadIcon(dc, uploadIcon as String, x + s, y);
             dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_BLACK);
             dc.drawText(x + s * 3, y, font, right as String,
                 Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
         }
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
+    }
+
+    // One line at y, or two when wider than the round screen there. Between the heart rate and
+    // the sync words the two lines are centred in the gap and set closer.
+    private function drawProblem(dc as Dc, text as String, y as Number, font as Graphics.FontType,
+                                 sync as Boolean) as Void {
+        dc.setColor(Graphics.COLOR_RED, Graphics.COLOR_TRANSPARENT);
+        var rowHeight = dc.getFontHeight(font);
+        var step = rowHeight;
+        var lines = [text] as Array;
+        if (dc.getTextWidthInPixels(text, font) > chordWidth(dc, y, rowHeight)) {
+            if (sync) {
+                step = Graphics.getFontAscent(font);
+                y = (dc.getHeight() * 70 / 100 + dc.getHeight() * 89 / 100 - step) / 2;
+            }
+            lines = TextWrap.notice(text, new DcMeasure(dc, font), chordWidth(dc, y, rowHeight),
+                chordWidth(dc, y + step, rowHeight));
+        }
+        for (var i = 0; i < lines.size(); i++) {
+            dc.drawText(dc.getWidth() / 2, y + i * step, font, lines[i] as String,
+                Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        }
+    }
+
+    // Width for a text line centred at y on the round screen, as on Home.
+    private function chordWidth(dc as Dc, y as Number, rowHeight as Number) as Number {
+        var radius = (dc.getWidth() < dc.getHeight() ? dc.getWidth() : dc.getHeight()) / 2;
+        var dy = (y - dc.getHeight() / 2).abs() + rowHeight / 4;
+        var rest = radius * radius - dy * dy;
+        return rest <= 0 ? 0 : 2 * Math.sqrt(rest).toNumber() - 8;
     }
 
     // Liftosaur upload state: check (uploaded), arrow (uploading), clock (waiting).

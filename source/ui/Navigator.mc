@@ -58,8 +58,12 @@ module Navigator {
         }
         if (controller.uploadQueueDamaged()) {
             menu.addItem(new WatchUi.MenuItem("Clear upload queue", null, "clear_queue", null));
-        } else if (controller.hasStuckUpload()) {
-            menu.addItem(new WatchUi.MenuItem("Skip this upload", null, "skip_upload", null));
+        } else {
+            // The sublabel names the workout that would be skipped.
+            var stuck = controller.stuckUploadName();
+            if (stuck != null) {
+                menu.addItem(new WatchUi.MenuItem("Skip this upload", stuck, "skip_upload", null));
+            }
         }
     }
 
@@ -73,13 +77,12 @@ module Navigator {
 
     function routineList() as Void {
         var controller = getApp().controller();
-        var routines = controller.routineTemplates();
+        var routines = controller.routineDays();
         var menu = new WatchUi.Menu2({:title=>"Routines"});
         for (var i = 0; i < routines.size(); i++) {
             var routine = routines[i] as Dictionary;
-            var entries = routine["entries"] as Array;
             menu.addItem(new WatchUi.MenuItem(routine["name"] as String,
-                entries.size().toString() + " exercises · W" + routine["week"].toString() +
+                routine["exercises"].toString() + " exercises · W" + routine["week"].toString() +
                     " D" + routine["dayInWeek"].toString(),
                 routine["id"], null));
         }
@@ -129,21 +132,23 @@ module Navigator {
         WatchUi.switchToView(view, new ExerciseDelegate(view), WatchUi.SLIDE_IMMEDIATE);
     }
 
-    function numberEdit(entryId as String, slot as Number, field as String,
-                        correcting as Boolean) as Void {
-        var view = new NumberEditView(entryId, slot, field, correcting, null, null, null);
-        WatchUi.pushView(view, new NumberEditDelegate(view), WatchUi.SLIDE_UP);
-    }
-
     function setEdit(entryId as String, slot as Number, correcting as Boolean,
                      single as Boolean) as Void {
         var view = new SetEditView(entryId, slot, correcting, single);
         WatchUi.pushView(view, new SetEditDelegate(view), WatchUi.SLIDE_UP);
     }
 
+    // START on the set screen while the weight was never entered: the one-field Change weight
+    // editor, ignoring a START that belongs to the press that opened it.
+    function askLoad(entryId as String, slot as Number) as Void {
+        var view = new SetEditView(entryId, slot, false, true);
+        view.guardStart();
+        WatchUi.pushView(view, new SetEditDelegate(view), WatchUi.SLIDE_UP);
+    }
+
     function configNumberEdit(kind as String, parentId as String, id as String,
                               field as String, title as String) as Void {
-        var view = new NumberEditView(id, 0, field, false, kind, parentId, title);
+        var view = new NumberEditView(kind, parentId, id, field, title);
         WatchUi.pushView(view, new NumberEditDelegate(view), WatchUi.SLIDE_UP);
     }
 
@@ -158,6 +163,13 @@ module Navigator {
             menu.addItem(new WatchUi.MenuItem("Clear key", null, "clear_key", null));
         }
         addUploadItems(menu, controller);
+        var hookUrl = Prefs.webhookUrl();
+        var hookHost = WebhookLogic.host(hookUrl);
+        if (hookHost != null) {
+            menu.addItem(new WatchUi.MenuItem("Test webhook", hookHost, "test_webhook", null));
+        } else if (hookUrl.length() > 0) {
+            menu.addItem(new WatchUi.MenuItem("Webhook", "Needs https://", "webhook_invalid", null));
+        }
         menu.addItem(new WatchUi.MenuItem("Default rest (new exercises)", controller.defaultRestSec().toString() + " sec",
             "default_rest", null));
         menu.addItem(new WatchUi.MenuItem(controller.vibrationEnabled() ? "Vibration: On" : "Vibration: Off",
@@ -173,14 +185,7 @@ module Navigator {
     }
 
     function editTemplate(templateId as String) as Void {
-        var routines = getApp().controller().routineTemplates();
-        var selected = null;
-        for (var i = 0; i < routines.size(); i++) {
-            if (Model.sameString((routines[i] as Dictionary)["id"], templateId)) {
-                selected = routines[i] as Dictionary;
-                break;
-            }
-        }
+        var selected = getApp().controller().routine(templateId);
         if (selected == null) {
             return;
         }
@@ -190,10 +195,10 @@ module Navigator {
             var entry = entries[i] as Dictionary;
             var targets = entry["setTargets"] as Array;
             var detail = entry["workingSetCount"].toString() + " sets · " +
-                targetPreview(targets, entry["loadType"] as String);
+                targetPreview(targets, entry["loadType"] as String, entry["askLoad"] == true);
             var warmups = entry["warmups"] as Array;
             if (warmups.size() > 0) {
-                detail += " · WU " + targetPreview(warmups, entry["loadType"] as String);
+                detail += " · WU " + targetPreview(warmups, entry["loadType"] as String, entry["askLoad"] == true);
             }
             if (entry["restSec"] instanceof Number) {
                 detail += " · rest " + entry["restSec"].toString() + "s";
@@ -213,7 +218,8 @@ module Navigator {
         WatchUi.pushView(menu, new RoutineDetailDelegate(templateId), WatchUi.SLIDE_UP);
     }
 
-    function targetPreview(targets as Array, loadType as String) as String {
+    // askLoad: the plan has no weight for the exercise, so a 0 load is left out.
+    function targetPreview(targets as Array, loadType as String, askLoad as Boolean) as String {
         var result = "";
         var count = targets.size() < 3 ? targets.size() : 3;
         for (var i = 0; i < count; i++) {
@@ -223,7 +229,7 @@ module Navigator {
             }
             if (Model.sameString(loadType, "timed")) {
                 result += target["durationSec"].toString() + "s";
-            } else if (target["load100"] instanceof Number) {
+            } else if (target["load100"] instanceof Number && !(askLoad && target["load100"] == 0)) {
                 result += UiFormat.load100(target["load100"] as Number) + "×" +
                     target["reps"].toString() + (target["amrap"] == true ? "+" : "");
             } else {
@@ -237,46 +243,45 @@ module Navigator {
     }
 
     function routineExerciseDetail(templateId as String, entryId as String) as Void {
-        var routines = getApp().controller().routineTemplates();
-        for (var r = 0; r < routines.size(); r++) {
-            var routine = routines[r] as Dictionary;
-            if (!Model.sameString(routine["id"], templateId)) {
+        var routine = getApp().controller().routine(templateId);
+        if (routine == null) {
+            return;
+        }
+        var entries = routine["entries"] as Array;
+        for (var e = 0; e < entries.size(); e++) {
+            var entry = entries[e] as Dictionary;
+            if (!Model.sameString(entry["entryId"], entryId)) {
                 continue;
             }
-            var entries = routine["entries"] as Array;
-            for (var e = 0; e < entries.size(); e++) {
-                var entry = entries[e] as Dictionary;
-                if (!Model.sameString(entry["entryId"], entryId)) {
-                    continue;
-                }
-                var menu = new WatchUi.Menu2({:title=>entry["name"] as String});
-                var targets = entry["setTargets"] as Array;
-                for (var s = 0; s < targets.size(); s++) {
-                    menu.addItem(new WatchUi.MenuItem("Set " + (s + 1).toString(),
-                        targetPreview([targets[s]], entry["loadType"] as String), "read_only", null));
-                }
-                var warmups = entry["warmups"] as Array;
-                for (var w = 0; w < warmups.size(); w++) {
-                    menu.addItem(new WatchUi.MenuItem("Warm-up " + (w + 1).toString(),
-                        targetPreview([warmups[w]], entry["loadType"] as String), "read_only", null));
-                }
-                var rest = entry["restSec"] instanceof Number ? entry["restSec"] as Number :
-                    getApp().controller().defaultRestSec();
-                menu.addItem(new WatchUi.MenuItem("Rest", rest.toString() + " sec",
-                    "read_only", null));
-                if (entry["equipment"] instanceof String &&
-                    (entry["equipment"] as String).length() > 0) {
-                    menu.addItem(new WatchUi.MenuItem("Equipment", entry["equipment"] as String,
-                        "read_only", null));
-                }
-                if (entry["superset"] instanceof String &&
-                    (entry["superset"] as String).length() > 0) {
-                    menu.addItem(new WatchUi.MenuItem("Superset", entry["superset"] as String,
-                        "read_only", null));
-                }
-                WatchUi.pushView(menu, new RoutineDetailDelegate(templateId), WatchUi.SLIDE_UP);
-                return;
+            var menu = new WatchUi.Menu2({:title=>entry["name"] as String});
+            var targets = entry["setTargets"] as Array;
+            for (var s = 0; s < targets.size(); s++) {
+                menu.addItem(new WatchUi.MenuItem("Set " + (s + 1).toString(),
+                    targetPreview([targets[s]], entry["loadType"] as String,
+                        entry["askLoad"] == true), "read_only", null));
             }
+            var warmups = entry["warmups"] as Array;
+            for (var w = 0; w < warmups.size(); w++) {
+                menu.addItem(new WatchUi.MenuItem("Warm-up " + (w + 1).toString(),
+                    targetPreview([warmups[w]], entry["loadType"] as String,
+                        entry["askLoad"] == true), "read_only", null));
+            }
+            var rest = entry["restSec"] instanceof Number ? entry["restSec"] as Number :
+                getApp().controller().defaultRestSec();
+            menu.addItem(new WatchUi.MenuItem("Rest", rest.toString() + " sec",
+                "read_only", null));
+            if (entry["equipment"] instanceof String &&
+                (entry["equipment"] as String).length() > 0) {
+                menu.addItem(new WatchUi.MenuItem("Equipment", entry["equipment"] as String,
+                    "read_only", null));
+            }
+            if (entry["superset"] instanceof String &&
+                (entry["superset"] as String).length() > 0) {
+                menu.addItem(new WatchUi.MenuItem("Superset", entry["superset"] as String,
+                    "read_only", null));
+            }
+            WatchUi.pushView(menu, new RoutineDetailDelegate(templateId), WatchUi.SLIDE_UP);
+            return;
         }
     }
 
@@ -416,8 +421,6 @@ class HomeMenuDelegate extends WatchUi.Menu2InputDelegate {
                 getApp().startTimer(true);
                 Navigator.overview();
             }
-        } else if (Model.sameString(item.getId(), "resume")) {
-            Navigator.resumeWorkout();
         } else if (Model.sameString(item.getId(), "history")) {
             Navigator.history();
         } else if (Model.sameString(item.getId(), "sync")) {
@@ -466,6 +469,11 @@ class SettingsMenuDelegate extends WatchUi.Menu2InputDelegate {
         } else if (Model.sameString(id, "test_key")) {
             var problem = getApp().controller().testKey();
             Navigator.feedback(problem == null ? "Testing…" : problem);
+        } else if (Model.sameString(id, "test_webhook")) {
+            var problem = getApp().controller().testWebhook();
+            Navigator.feedback(problem == null ? "Testing…" : problem);
+        } else if (Model.sameString(id, "webhook_invalid")) {
+            Navigator.feedback("Enter a full https:// address without spaces in the phone settings.");
         } else if (Model.sameString(id, "vibration")) {
             if (getApp().controller().toggleVibration()) {
                 Navigator.settings();

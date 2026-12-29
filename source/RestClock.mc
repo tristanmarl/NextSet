@@ -121,20 +121,6 @@ module RestClock {
         return result;
     }
 
-    function adjust(rest as Dictionary, now as Number, deltaSec as Number) as Dictionary {
-        var value = remaining(rest, now) + deltaSec;
-        value = value < 0 ? 0 : (value > Model.MAX_REST_SEC ? Model.MAX_REST_SEC : value);
-        var result = copy(rest);
-        result["id"] = (rest["id"] as Number) + 1;
-        result["startedAt"] = now;
-        result["durationSec"] = value;
-        result["endsAt"] = now + value;
-        // A zero adjustment expires on the next tick, preserving the normal commit-before-alert path.
-        result["state"] = "running";
-        result["alertConsumed"] = false;
-        return result;
-    }
-
     function skip(rest as Dictionary) as Dictionary {
         var result = copy(rest);
         result["state"] = "dismissed";

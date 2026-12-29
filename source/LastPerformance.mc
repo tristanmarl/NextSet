@@ -10,37 +10,68 @@ module LastPerformance {
         return left == null ? right == null : Model.sameString(left, right);
     }
 
-    function validTuple(exercise as Dictionary, tuple as Object?) as Boolean {
+    // What a tuple of this load type holds: 0 load and reps, 1 reps, 2 duration, -1 unknown type.
+    function tupleKind(type as Object?) as Number {
+        if (Model.sameString(type, "weight") || Model.sameString(type, "assistance")) {
+            return 0;
+        }
+        if (Model.sameString(type, "bodyweight")) {
+            return 1;
+        }
+        return Model.sameString(type, "timed") ? 2 : -1;
+    }
+
+    // Ranges checked in place: the cache holds up to 192 tuples, read in one callback.
+    function validTuple(kind as Number, tuple as Object?) as Boolean {
         if (!(tuple instanceof Array) || (tuple as Array).size() != 4) {
             return false;
         }
         var values = tuple as Array;
-        if (!Model.inRange(values[0], 0, Model.MAX_SETS - 1, false)) {
+        var slot = values[0];
+        if (!(slot instanceof Number) || slot < 0 || slot >= Model.MAX_SETS) {
             return false;
         }
-        var type = exercise["loadType"];
-        if (Model.sameString(type, "weight") || Model.sameString(type, "assistance")) {
-            return Model.inRange(values[1], 0, Model.MAX_LOAD100, false) &&
-                Model.inRange(values[2], 1, Model.MAX_REPS, false) && values[3] == null;
+        var load = values[1];
+        var reps = values[2];
+        var duration = values[3];
+        if (kind == 0) {
+            return load instanceof Number && load >= 0 && load <= Model.MAX_LOAD100 &&
+                reps instanceof Number && reps >= 1 && reps <= Model.MAX_REPS && duration == null;
         }
-        if (Model.sameString(type, "bodyweight")) {
-            return values[1] == null && Model.inRange(values[2], 1, Model.MAX_REPS, false) &&
-                values[3] == null;
+        if (kind == 1) {
+            return load == null && reps instanceof Number && reps >= 1 && reps <= Model.MAX_REPS &&
+                duration == null;
         }
-        return Model.sameString(type, "timed") && values[1] == null && values[2] == null &&
-            Model.inRange(values[3], 1, Model.MAX_DURATION_SEC, false);
+        return kind == 2 && load == null && reps == null && duration instanceof Number &&
+            duration >= 1 && duration <= Model.MAX_DURATION_SEC;
     }
 
-    function validCacheEntry(id as Object?, entry as Object?) as Boolean {
+    // Tuples ordered by strictly rising slot.
+    function validTuples(kind as Number, sets as Array) as Boolean {
+        var previous = -1;
+        for (var i = 0; i < sets.size(); i++) {
+            if (!validTuple(kind, sets[i]) || (sets[i] as Array)[0] <= previous) {
+                return false;
+            }
+            previous = (sets[i] as Array)[0] as Number;
+        }
+        return true;
+    }
+
+    // seenSource: a sourceSessionId already found valid (most entries share one), so its bytes
+    // are not walked again.
+    function validCacheEntry(id as Object?, entry as Object?, seenSource as Object?) as Boolean {
         if (!Model.validId(id) || !(entry instanceof Dictionary)) {
             return false;
         }
         var item = entry as Dictionary;
         var type = item["loadType"];
+        var kind = tupleKind(type);
         var unit = item["unit"];
         var sets = item["sets"];
-        if (!Model.sameString(item["exerciseId"], id) || !Model.validLoadType(type) ||
-            !Model.validId(item["sourceSessionId"]) ||
+        var source = item["sourceSessionId"];
+        if (!Model.sameString(item["exerciseId"], id) || kind < 0 ||
+            !(Model.sameString(source, seenSource) || Model.validId(source)) ||
             !Model.inRange(item["sourceSessionSeq"], 1, 2147483647, false) ||
             !Model.inRange(item["sourceEndedAt"], 0, 2147483647, false) ||
             (item["completionKind"] != null &&
@@ -50,19 +81,10 @@ module LastPerformance {
             (sets as Array).size() > Model.MAX_SETS) {
             return false;
         }
-        if ((Model.sameString(type, "weight") || Model.sameString(type, "assistance")) ?
-            !Model.validUnit(unit) : unit != null) {
+        if (kind == 0 ? !Model.validUnit(unit) : unit != null) {
             return false;
         }
-        var exercise = {"exerciseId" => id, "loadType" => type};
-        var values = sets as Array;
-        for (var j = 0; j < values.size(); j++) {
-            if (!validTuple(exercise, values[j]) ||
-                (j > 0 && (values[j - 1] as Array)[0] >= (values[j] as Array)[0])) {
-                return false;
-            }
-        }
-        return true;
+        return validTuples(kind, sets as Array);
     }
 
     function sanitizeCache(cache as Dictionary) as Dictionary {
@@ -71,10 +93,13 @@ module LastPerformance {
         if (ids.size() > MAX_READ_ENTRIES) {
             return clean;
         }
+        var source = null;
         for (var i = 0; i < ids.size(); i++) {
             var id = ids[i];
-            if (validCacheEntry(id, cache[id])) {
-                clean[id] = cache[id];
+            var entry = cache[id];
+            if (validCacheEntry(id, entry, source)) {
+                clean[id] = entry;
+                source = (entry as Dictionary)["sourceSessionId"];
             }
         }
         return clean;
@@ -93,6 +118,7 @@ module LastPerformance {
         var result = [];
         var slots = exercise["slots"] as Array;
         var type = exercise["loadType"];
+        var kind = tupleKind(type);
         for (var i = 0; i < slots.size(); i++) {
             var completed = slots[i]["completed"];
             if (!(completed instanceof Dictionary)) {
@@ -107,7 +133,7 @@ module LastPerformance {
             } else if (Model.sameString(type, "timed")) {
                 tuple[3] = completed["durationSec"];
             }
-            if (validTuple(exercise, tuple)) {
+            if (validTuple(kind, tuple)) {
                 result.add(tuple);
             }
         }
@@ -162,35 +188,30 @@ module LastPerformance {
             entry["sets"] = sets;
             result[id as String] = entry;
         }
+        // Drop the oldest ones beyond the bound (of equal age the later key first). Usually only
+        // a few: picking the newest 32 one by one would cost a large share of the budget.
         var keys = result.keys();
-        if (keys.size() <= MAX_CACHE_ENTRIES) {
+        var excess = keys.size() - MAX_CACHE_ENTRIES;
+        if (excess <= 0) {
             return result;
         }
-        var chosen = [];
+        var ages = [];
         for (var i = 0; i < keys.size(); i++) {
-            chosen.add(false);
+            ages.add(result[keys[i]]["sourceSessionSeq"]);
         }
-        var bounded = {};
-        for (var pick = 0; pick < MAX_CACHE_ENTRIES; pick++) {
-            var newest = -1;
-            var newestIndex = -1;
-            for (var i = 0; i < keys.size(); i++) {
-                if (chosen[i]) {
-                    continue;
-                }
-                var cachedSequence = result[keys[i]]["sourceSessionSeq"] as Number;
-                if (cachedSequence > newest) {
-                    newest = cachedSequence;
-                    newestIndex = i;
+        for (; excess > 0; excess--) {
+            var oldest = -1;
+            var lowest = 2147483647;
+            for (var i = 0; i < ages.size(); i++) {
+                if (ages[i] != null && ages[i] <= lowest) {
+                    lowest = ages[i] as Number;
+                    oldest = i;
                 }
             }
-            if (newestIndex < 0) {
-                break;
-            }
-            chosen[newestIndex] = true;
-            bounded[keys[newestIndex]] = result[keys[newestIndex]];
+            result.remove(keys[oldest]);
+            ages[oldest] = null;
         }
-        return bounded;
+        return result;
     }
 
     function matchingSets(exercise as Dictionary, cached as Dictionary?) as Array? {
@@ -201,18 +222,18 @@ module LastPerformance {
             return null;
         }
         var sets = cached["sets"] as Array;
-        if (sets.size() == 0 || sets.size() > Model.MAX_SETS) {
-            return null;
-        }
+        return sets.size() == 0 || sets.size() > Model.MAX_SETS ||
+            !validTuples(tupleKind(exercise["loadType"]), sets) ? null : sets;
+    }
+
+    // The cached set of this working slot, else the last one performed. sets: from matchingSets.
+    function setFor(sets as Array, slot as Number) as Array {
         for (var i = 0; i < sets.size(); i++) {
-            if (!validTuple(exercise, sets[i])) {
-                return null;
-            }
-            if (i > 0 && (sets[i - 1] as Array)[0] >= (sets[i] as Array)[0]) {
-                return null;
+            if ((sets[i] as Array)[0] == slot) {
+                return sets[i] as Array;
             }
         }
-        return sets;
+        return sets[sets.size() - 1] as Array;
     }
 
     function cloneEntry(cached as Dictionary, sets as Array) as Dictionary {
@@ -224,84 +245,5 @@ module LastPerformance {
         }
         copy["sets"] = copiedSets;
         return copy;
-    }
-
-    // Returns a new exercise snapshot; it never changes the current session or cache.
-    function prefill(exerciseSnapshot as Dictionary, cachedEntry as Dictionary?) as Dictionary {
-        var exercise = SessionLogic.copyDictionary(exerciseSnapshot);
-        var prior = matchingSets(exerciseSnapshot, cachedEntry);
-        var slots = exerciseSnapshot["slots"] as Array;
-        var filledSlots = [];
-        var lastSet = prior == null ? null : (prior as Array)[(prior as Array).size() - 1];
-
-        for (var i = 0; i < slots.size(); i++) {
-            var original = slots[i] as Dictionary;
-            var slot = SessionLogic.copyDictionary(original);
-            var draft = SessionLogic.copyDictionary(original["draft"] as Dictionary);
-            var source = null;
-            if (prior != null) {
-                var sets = prior as Array;
-                for (var j = 0; j < sets.size(); j++) {
-                    var tuple = sets[j] as Array;
-                    if (tuple[0] == i) {
-                        source = tuple;
-                        break;
-                    }
-                }
-                if (source == null) {
-                    source = lastSet;
-                }
-            }
-
-            var type = exerciseSnapshot["loadType"];
-            if (Model.sameString(type, "weight") || Model.sameString(type, "assistance")) {
-                var defaultLoad = draft["load100"];
-                draft["load100"] = source != null ? (source as Array)[1] :
-                    (Model.inRange(defaultLoad, 0, Model.MAX_LOAD100, false) ? defaultLoad : 0);
-                var defaultReps = exerciseSnapshot["targetRepsMin"];
-                draft["reps"] = source != null ? (source as Array)[2] :
-                    (Model.inRange(defaultReps, 1, Model.MAX_REPS, false) ? defaultReps : 1);
-                draft["durationSec"] = null;
-            } else if (Model.sameString(type, "bodyweight")) {
-                var defaultReps = exerciseSnapshot["targetRepsMin"];
-                draft["load100"] = null;
-                draft["reps"] = source != null ? (source as Array)[2] :
-                    (Model.inRange(defaultReps, 1, Model.MAX_REPS, false) ? defaultReps : 1);
-                draft["durationSec"] = null;
-            } else {
-                var target = exerciseSnapshot["targetDurationSec"];
-                draft["load100"] = null;
-                draft["reps"] = null;
-                draft["durationSec"] = source != null ? (source as Array)[3] :
-                    (Model.inRange(target, 1, Model.MAX_DURATION_SEC, false) ? target : null);
-            }
-            slot["draft"] = draft;
-            slot["completed"] = null;
-            filledSlots.add(slot);
-        }
-        exercise["slots"] = filledSlots;
-        exercise["last"] = prior != null ? cloneEntry(cachedEntry as Dictionary, prior as Array) : null;
-        return exercise;
-    }
-
-    function applyPlanTargets(prefilled as Dictionary, targets as Array) as Dictionary {
-        var exercise = SessionLogic.copyDictionary(prefilled);
-        var sourceSlots = prefilled["slots"] as Array;
-        var slots = [];
-        for (var i = 0; i < sourceSlots.size(); i++) {
-            var slot = SessionLogic.copyDictionary(sourceSlots[i] as Dictionary);
-            var draft = SessionLogic.copyDictionary(slot["draft"] as Dictionary);
-            var target = targets[i < targets.size() ? i : targets.size() - 1] as Dictionary;
-            draft["load100"] = target["load100"];
-            draft["reps"] = Model.sameString(exercise["loadType"], "timed") ?
-                null : target["reps"];
-            draft["durationSec"] = target["durationSec"];
-            draft["durationEdited"] = false;
-            draft["targetAlertConsumed"] = false;
-            slot["draft"] = draft;
-            slots.add(slot);
-        }
-        exercise["slots"] = slots;
-        return exercise;
     }
 }

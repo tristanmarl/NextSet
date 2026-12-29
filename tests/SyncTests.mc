@@ -78,8 +78,10 @@ module SyncTests {
         var queued = WorkoutTests.fixtureQueueUpload(store, job);
         var controller = new SessionController(store);
         controller.handleApiResponse(Liftosaur.REQ_UPLOAD_PREVIEW, "session-1", 200, preview);
+        SyncStageTests.syncSettle(controller);
         var afterPreview = (store.loadUpload("session-1") as Dictionary)["state"];
         controller.handleApiResponse(Liftosaur.REQ_UPLOAD_START, "session-1", 200, reply);
+        SyncStageTests.syncSettle(controller);
         var afterStart = store.loadUpload("session-1") as Dictionary;
         controller.handleApiResponse(Liftosaur.REQ_UPLOAD_SETS, "session-1", 200, null);
         var afterSets = (store.loadUpload("session-1") as Dictionary)["state"];

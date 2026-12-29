@@ -14,13 +14,14 @@ module BuzzLogic {
 
     // True when a tick at nowMs should fire the pending second buzz. `blocked` is true when the
     // tick already vibrates or writes storage; the buzz then waits for the next tick.
-    function repeatDue(repeatAtMs as Number, nowMs as Number, blocked as Boolean) as Boolean {
-        return repeatAtMs > 0 && nowMs >= repeatAtMs && !blocked &&
-            nowMs - repeatAtMs <= REPEAT_STALE_MS;
+    // null = none pending. Times are compared by difference: System.getTimer() wraps.
+    function repeatDue(repeatAtMs as Number?, nowMs as Number, blocked as Boolean) as Boolean {
+        return repeatAtMs != null && nowMs - (repeatAtMs as Number) >= 0 && !blocked &&
+            nowMs - (repeatAtMs as Number) <= REPEAT_STALE_MS;
     }
 
     // True when a pending second buzz is too old to be worth firing (dropped silently).
-    function repeatStale(repeatAtMs as Number, nowMs as Number) as Boolean {
-        return repeatAtMs > 0 && nowMs - repeatAtMs > REPEAT_STALE_MS;
+    function repeatStale(repeatAtMs as Number?, nowMs as Number) as Boolean {
+        return repeatAtMs != null && nowMs - (repeatAtMs as Number) > REPEAT_STALE_MS;
     }
 }

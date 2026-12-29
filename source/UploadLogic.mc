@@ -21,15 +21,15 @@ module UploadLogic {
         return result;
     }
 
-    function appendIdFor(seed as String, used as Array) as String {
+    // used: the taken ids as keys (a set); the returned id is added.
+    function appendIdFor(seed as String, used as Dictionary) as String {
         var hash = 0;
         var bytes = seed.toUtf8Array();
         for (var i = 0; i < bytes.size(); i++) {
             hash = (hash * 17 + bytes[i]) % 100000000;
         }
         var result = "";
-        var collision = true;
-        while (collision) {
+        while (true) {
             var value = hash;
             result = "";
             for (var i = 0; i < 6; i++) {
@@ -37,16 +37,12 @@ module UploadLogic {
                 result = ALPHABET.substring(position, position + 1) + result;
                 value = value / 26;
             }
-            collision = false;
-            for (var i = 0; i < used.size(); i++) {
-                if (Model.sameString(used[i], result)) {
-                    collision = true;
-                    hash = (hash + 1) % 100000000;
-                    break;
-                }
+            if (!used.hasKey(result)) {
+                break;
             }
+            hash = (hash + 1) % 100000000;
         }
-        used.add(result);
+        used[result] = true;
         return result;
     }
 
@@ -70,7 +66,7 @@ module UploadLogic {
         var startTime = start.toLong() * 1000;
         var endTime = end.toLong() * 1000;
         var mappedExercises = [];
-        var appendIds = [];
+        var appendIds = {};
         var total = 0;
         var sourceExercises = exercises as Array;
         for (var e = 0; e < sourceExercises.size(); e++) {
@@ -284,6 +280,30 @@ module UploadLogic {
         return timed ? "timed" : (bodyweight ? "bodyweight" : "weight");
     }
 
+    // Every working set has a null or absent weight ("0kg" is a weight the program gave).
+    function weightless(entry as Dictionary) as Boolean {
+        var sets = workingSets(entry);
+        for (var i = 0; i < sets.size(); i++) {
+            if ((sets[i] as Dictionary)["weight"] != null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Notes an exercise whose sets are not uploaded, once per name. A replacement the lifter
+    // chose ("to" of a substitution) is already named in the finish notes.
+    function addMissed(missed as Array, substitutions as Object?, name as Object?) as Void {
+        for (var i = 0; substitutions instanceof Array && i < (substitutions as Array).size(); i++) {
+            if (Model.sameString(((substitutions as Array)[i] as Dictionary)["to"], name)) {
+                return;
+            }
+        }
+        if (!containsString(missed, name)) {
+            missed.add(name);
+        }
+    }
+
     function liveUnilateral(entry as Dictionary) as Boolean {
         var sets = workingSets(entry);
         for (var i = 0; i < sets.size(); i++) {
@@ -292,11 +312,6 @@ module UploadLogic {
             }
         }
         return false;
-    }
-
-    // "62.5kg" / "135lb": the weight in the unit Liftosaur sent (jobs without a unit are kg).
-    function kgString(load100 as Number) as String {
-        return weightString(load100, "kg");
     }
 
     function weightString(load100 as Number, unit as Object?) as String {
@@ -408,25 +423,17 @@ module UploadLogic {
         return false;
     }
 
-    function withStartedWorkout(job as Dictionary, reply as Object?) as Dictionary? {
-        return mapWorkout(job, reply, true);
-    }
-
-    // Non-mutating pre-check against a /workout/next preview: same matching rules, but the
-    // preview's startTime and set ids are regenerated and only illustrative.
-    function previewMaps(job as Dictionary, reply as Object?) as Boolean {
-        return mapWorkout(job, reply, false) != null;
-    }
-
-    function mapWorkout(job as Dictionary, reply as Object?, exactStart as Boolean) as Dictionary? {
-        if (!Model.validUpload(job) ||
+    // Maps a queued job onto Liftosaur's workout: the set ids of the reply to /workout/start
+    // (exactStart), or a non-mutating check against a /workout/next preview, whose startTime and
+    // set ids are only illustrative. job comes from loadUpload and reply passed
+    // Model.validLiftosaurWorkout (the sync checks it in the web callback and maps it in the
+    // next one). The result is validated; null when the job does not fit the workout.
+    function mapChecked(job as Dictionary, reply as Object?, exactStart as Boolean) as Dictionary? {
+        var workout = responseWorkout(reply);
+        if (workout == null ||
             !(Model.sameString(job["state"], Liftosaur.STATE_START) ||
                 Model.sameString(job["state"], Liftosaur.STATE_SETS) ||
                 Model.sameString(job["state"], Liftosaur.STATE_FINISH))) {
-            return null;
-        }
-        var workout = responseWorkout(reply);
-        if (!Model.validLiftosaurWorkout(reply) || workout == null) {
             return null;
         }
         var routine = job["routine"] as Dictionary;
@@ -446,14 +453,16 @@ module UploadLogic {
         var entries = workout["entries"] as Array;
         var bodySets = [];
         var extraWarmups = [];
-        var usedIds = [];
+        var missed = [];
+        next.remove("missed");
+        var usedIds = {};
         for (var e = 0; e < entries.size(); e++) {
             var source = entries[e] as Dictionary;
             var rawWorking = workingSets(source);
             for (var p = 0; p < rawWorking.size(); p++) {
                 var rawSet = rawWorking[p] as Dictionary;
                 if (Model.validText(rawSet["setId"], 64, false)) {
-                    usedIds.add(rawSet["setId"]);
+                    usedIds[rawSet["setId"] as String] = true;
                 }
             }
             var warmups = source["warmupSets"];
@@ -461,7 +470,7 @@ module UploadLogic {
                 for (var w = 0; w < (warmups as Array).size(); w++) {
                     var warmup = (warmups as Array)[w] as Dictionary;
                     if (Model.validText(warmup["setId"], 64, false)) {
-                        usedIds.add(warmup["setId"]);
+                        usedIds[warmup["setId"] as String] = true;
                     }
                 }
             }
@@ -501,21 +510,26 @@ module UploadLogic {
                 }
             }
             if (found < 0) {
+                addMissed(missed, job["substitutions"], savedName);
                 continue;
             }
             claimed[found] = 1;
             var source = entries[found] as Dictionary;
             var savedType = saved["loadType"] as String;
             var liveType = liveLoadType(source);
+            // A plan without any weight reads as bodyweight, also for an exercise whose weight
+            // the lifter entered on the watch (askLoad).
             if (liveType == null ||
                 Model.sameString(liveType, "timed") != Model.sameString(savedType, "timed") ||
-                Model.sameString(liveType, "bodyweight") !=
-                    Model.sameString(savedType, "bodyweight") ||
+                (Model.sameString(liveType, "bodyweight") !=
+                    Model.sameString(savedType, "bodyweight") &&
+                    !(Model.sameString(liveType, "bodyweight") && weightless(source))) ||
                 liveUnilateral(source) != (saved["unilateral"] == true)) {
                 return null;
             }
             var plans = workingSets(source);
             if (plans.size() == 0) {
+                addMissed(missed, job["substitutions"], savedName);
                 continue;
             }
             var performed = saved["sets"] as Array;
@@ -531,12 +545,12 @@ module UploadLogic {
                 var setId = null;
                 var appendId = set["appendId"];
                 if (append) {
-                    if (!Model.validAppendId(appendId) || containsString(usedIds, appendId)) {
+                    if (!Model.validAppendId(appendId) || usedIds.hasKey(appendId as String)) {
                         appendId = appendIdFor((job["sessionId"] as String) + "-" +
                             (saved["entryId"] as String) + "-" + setNumber.toString(), usedIds);
                         set["appendId"] = appendId;
                     } else {
-                        usedIds.add(appendId);
+                        usedIds[appendId as String] = true;
                     }
                     setId = appendId;
                 } else {
@@ -583,8 +597,11 @@ module UploadLogic {
         if (extraWarmups.size() > 0) {
             next["extraWarmups"] = extraWarmups;
         }
+        if (missed.size() > 0) {
+            next["missed"] = missed;
+        }
         next["setsBody"] = {"sets" => bodySets};
         next["state"] = Liftosaur.STATE_SETS;
-        return Model.validUpload(next) ? next : null;
+        return Model.validMappedJob(next) ? next : null;
     }
 }

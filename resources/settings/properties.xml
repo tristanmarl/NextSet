@@ -1,0 +1,9 @@
+<properties>
+    <property id="liftosaurKey" type="string"></property>
+    <property id="defaultRestSec" type="number">90</property>
+    <property id="stepKg" type="number">250</property>
+    <property id="stepLb" type="number">500</property>
+    <property id="vibration" type="boolean">true</property>
+    <property id="webhookUrl" type="string"></property>
+    <property id="saveGarminActivity" type="boolean">true</property>
+</properties>

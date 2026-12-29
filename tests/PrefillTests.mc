@@ -51,25 +51,23 @@ module PrefillTests {
         var entry = merged["row"] as Dictionary;
         var sets = entry["sets"] as Array;
         var snapshot = makePrefillSnapshot("row", "weight", "kg", 5, 5000, 8, null);
-        var filled = LastPerformance.prefill(snapshot, entry);
-        var slots = filled["slots"] as Array;
-        var d0 = slots[0]["draft"];
-        var d1 = slots[1]["draft"];
-        var d2 = slots[2]["draft"];
+        var matched = LastPerformance.matchingSets(snapshot, entry) as Array;
+        var s0 = LastPerformance.setFor(matched, 0);
+        var s1 = LastPerformance.setFor(matched, 1);
+        var s2 = LastPerformance.setFor(matched, 2);
+        var s4 = LastPerformance.setFor(matched, 4);
+        var kept = LastPerformance.cloneEntry(entry, matched);
 
         return WorkoutTests.check(logger, sets.size() == 2 && (sets[0] as Array)[0] == 0 &&
                 (sets[0] as Array)[1] == 0 && (sets[1] as Array)[0] == 2,
                 "cache replaces old sets and keeps performed slot order, including zero load") &&
             WorkoutTests.check(logger, merged["other"] == untouched && prior["sourceSessionSeq"] == 4,
                 "merge preserves untouched entries and the source cache") &&
-            WorkoutTests.check(logger, d0["load100"] == 0 && d0["reps"] == 3 &&
-                d1["load100"] == 6500 && d1["reps"] == 7 && d2["load100"] == 6500,
+            WorkoutTests.check(logger, s0[1] == 0 && s0[2] == 3 && s1[1] == 6500 && s1[2] == 7 &&
+                s2[1] == 6500,
                 "prefill matches sparse slots and repeats the last performed set") &&
-            WorkoutTests.check(logger, slots[4]["draft"]["reps"] == 7 && slots[0]["completed"] == null &&
-                (filled["last"]["sets"] as Array).size() == 2,
-                "grown plan is uncompleted and retains the full frozen baseline") &&
-            WorkoutTests.check(logger, snapshot["slots"][0]["draft"]["load100"] == 5000,
-                "prefill does not mutate the supplied session snapshot");
+            WorkoutTests.check(logger, s4[2] == 7 && (kept["sets"] as Array).size() == 2,
+                "grown plan repeats the last set and the frozen baseline is complete");
     }
 
     (:test)
@@ -90,40 +88,20 @@ module PrefillTests {
     }
 
     (:test)
-    function testLastPerformanceTypesAndDefaults(logger as Test.Logger) as Boolean {
+    function testLastPerformanceTypesAndMismatch(logger as Test.Logger) as Boolean {
         var assistance = makePrefillSnapshot("assist", "assistance", "kg", 1, 2000, 10, null);
         var assistEntry = {"exerciseId" => "assist", "loadType" => "assistance", "unit" => "kg",
             "sourceSessionId" => "session-2", "sourceSessionSeq" => 2, "sourceEndedAt" => 200,
             "sets" => [[0, 3000, 8, null]]};
-        var assistFilled = LastPerformance.prefill(assistance, assistEntry);
-        var timed = makePrefillSnapshot("dead-bug", "timed", null, 1, null, null, 35);
-        var timedEntry = {"exerciseId" => "dead-bug", "loadType" => "timed", "unit" => null,
-            "sourceSessionId" => "session-2", "sourceSessionSeq" => 2, "sourceEndedAt" => 200,
-            "sets" => [[0, null, null, 42]]};
-        var timedFilled = LastPerformance.prefill(timed, timedEntry);
-        var noHistory = LastPerformance.prefill(
-            makePrefillSnapshot("unknown", "weight", "kg", 1, null, 9, null), null);
-        var mismatch = LastPerformance.prefill(assistance, {"exerciseId" => "assist",
+        var assisted = LastPerformance.matchingSets(assistance, assistEntry) as Array;
+        var mismatch = LastPerformance.matchingSets(assistance, {"exerciseId" => "assist",
             "loadType" => "weight", "unit" => "kg", "sets" => [[0, 5000, 9, null]]});
-        var unitMismatch = LastPerformance.prefill(assistance, {"exerciseId" => "assist",
+        var unitMismatch = LastPerformance.matchingSets(assistance, {"exerciseId" => "assist",
             "loadType" => "assistance", "unit" => "lb", "sets" => [[0, 3000, 8, null]]});
-        var bodyweight = LastPerformance.prefill(makePrefillSnapshot("hyper", "bodyweight", null,
-            1, null, 10, null), {"exerciseId" => "hyper", "loadType" => "bodyweight", "unit" => null,
-            "sets" => [[0, null, 12, null]]});
-        return WorkoutTests.check(logger, assistFilled["slots"][0]["draft"]["load100"] == 3000,
+        var none = LastPerformance.matchingSets(assistance, null);
+        return WorkoutTests.check(logger, LastPerformance.setFor(assisted, 0)[1] == 3000,
                 "assistance must carry its actual value without progression") &&
-            WorkoutTests.check(logger, timedFilled["slots"][0]["draft"]["durationSec"] == 42 &&
-                timedFilled["targetDurationSec"] == 35,
-                "timed actual is prefilling independently from the target") &&
-            WorkoutTests.check(logger, bodyweight["slots"][0]["draft"]["reps"] == 12 &&
-                bodyweight["slots"][0]["draft"]["load100"] == null,
-                "bodyweight history copies reps only") &&
-            WorkoutTests.check(logger, noHistory["slots"][0]["draft"]["load100"] == 0 &&
-                noHistory["last"] == null,
-                "missing loaded default becomes zero while no-history stays explicit") &&
-            WorkoutTests.check(logger, mismatch["slots"][0]["draft"]["load100"] == 2000 &&
-                mismatch["last"] == null && unitMismatch["slots"][0]["draft"]["load100"] == 2000 &&
-                unitMismatch["last"] == null,
+            WorkoutTests.check(logger, mismatch == null && unitMismatch == null && none == null,
                 "type or unit mismatch must not prefill from another load semantic");
     }
 

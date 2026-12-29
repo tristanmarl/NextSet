@@ -82,25 +82,44 @@ module Fuzz {
         return 3.4e38f;
     }
 
+    // Deep copy without recursion: a reply's plate "loading" is deeper than Monkey C's call stack.
     function copy(value as Object?) as Object? {
-        if (value instanceof Dictionary) {
-            var source = value as Dictionary;
-            var out = {};
-            var keys = source.keys();
-            for (var i = 0; i < keys.size(); i++) {
-                out[keys[i]] = copy(source[keys[i]]);
+        var root = [value];
+        var owners = [root];
+        var keys = [0];
+        while (owners.size() > 0) {
+            var last = owners.size() - 1;
+            var owner = owners[last];
+            var key = keys[last];
+            owners = owners.slice(0, last);
+            keys = keys.slice(0, last);
+            var source = owner instanceof Dictionary ? (owner as Dictionary)[key] :
+                (owner as Array)[key as Number];
+            var out = null;
+            if (source instanceof Dictionary) {
+                out = {};
+                var names = (source as Dictionary).keys();
+                for (var i = 0; i < names.size(); i++) {
+                    (out as Dictionary)[names[i]] = (source as Dictionary)[names[i]];
+                    owners.add(out);
+                    keys.add(names[i]);
+                }
+            } else if (source instanceof Array) {
+                out = (source as Array).slice(0, null);
+                for (var i = 0; i < (source as Array).size(); i++) {
+                    owners.add(out);
+                    keys.add(i);
+                }
+            } else {
+                continue;
             }
-            return out;
-        }
-        if (value instanceof Array) {
-            var items = value as Array;
-            var out = [];
-            for (var i = 0; i < items.size(); i++) {
-                out.add(copy(items[i]));
+            if (owner instanceof Dictionary) {
+                (owner as Dictionary)[key] = out;
+            } else {
+                (owner as Array)[key as Number] = out;
             }
-            return out;
         }
-        return value;
+        return root[0];
     }
 
     // A fresh random value of any JSON/storage type, biased to edge cases.

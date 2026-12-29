@@ -40,7 +40,7 @@ module LabelUploadTests {
     }
 
     function labelRows(job as Dictionary, reply as Dictionary) as Array? {
-        var started = UploadLogic.withStartedWorkout(job, reply);
+        var started = UploadMaps.withStartedWorkout(job, reply);
         if (started == null) {
             return null;
         }

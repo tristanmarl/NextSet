@@ -33,9 +33,4 @@ module FinishLogic {
         }
         return selected == DISCARD ? ACT_CONFIRM_DISCARD : ACT_RESUME;
     }
-
-    // BACK is never destructive: it resumes the workout.
-    function backAction() as String {
-        return ACT_RESUME;
-    }
 }

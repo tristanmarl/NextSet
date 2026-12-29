@@ -29,22 +29,10 @@ module ClockTests {
     }
 
     (:test)
-    function testRestClockAdjustSkipAndGeneration(logger as Test.Logger) as Boolean {
+    function testRestClockSkip(logger as Test.Logger) as Boolean {
         var rest = RestClock.create(8, "upper-row", 0, 100, 1780) as Dictionary;
-        var capped = RestClock.adjust(rest, 100, 30);
-        var shortRest = RestClock.create(8, "upper-row", 0, 100, 20) as Dictionary;
-        var zero = RestClock.adjust(shortRest, 115, -30);
-        var zeroExpiry = RestClock.expire(zero, 115) as Dictionary;
         var skipped = RestClock.skip(rest);
-        return clockCheck(logger, capped["id"] == 9 && capped["startedAt"] == 100 &&
-                capped["endsAt"] == 1900 && capped["durationSec"] == Model.MAX_REST_SEC &&
-                RestClock.remaining(capped, 100) == Model.MAX_REST_SEC,
-                "positive adjustment must clamp and advance generation") &&
-            clockCheck(logger, zero["id"] == 9 && zero["durationSec"] == 0 &&
-                Model.sameString(zero["state"], "running") && zero["alertConsumed"] == false &&
-                Model.sameString(zeroExpiry["state"], "expired") && zeroExpiry["alertConsumed"] == true,
-                "zero adjustment must expire through the next tick") &&
-            clockCheck(logger, RestClock.create(1, "upper-row", 0, 100, 0) == null &&
+        return clockCheck(logger, RestClock.create(1, "upper-row", 0, 100, 0) == null &&
                 skipped["id"] == 8 && Model.sameString(skipped["state"], "dismissed") &&
                 skipped["alertConsumed"] == true && Model.sameString(rest["state"], "running"),
                 "zero-duration create or skip semantics are wrong");
@@ -70,13 +58,32 @@ module ClockTests {
         var early = BuzzLogic.repeatDue(at, 10200, false);
         var onTime = BuzzLogic.repeatDue(at, 10900, false);
         var blocked = BuzzLogic.repeatDue(at, 10900, true);
-        var none = BuzzLogic.repeatDue(0, 10900, false);
+        var none = BuzzLogic.repeatDue(null, 10900, false);
         var late = BuzzLogic.repeatDue(at, 14000, false);
         var stale = BuzzLogic.repeatStale(at, 14000);
         var fresh = BuzzLogic.repeatStale(at, 11000);
         return clockCheck(logger, at == 10400 && !early && onTime && !blocked && !none,
-                "second buzz must wait 400 ms, skip blocked ticks and ignore 0") &&
-            clockCheck(logger, !late && stale && !fresh && !BuzzLogic.repeatStale(0, 99999),
+                "second buzz must wait 400 ms, skip blocked ticks and ignore none") &&
+            clockCheck(logger, !late && stale && !fresh && !BuzzLogic.repeatStale(null, 99999),
                 "an old pending second buzz is dropped, not fired");
+    }
+
+    // System.getTimer() is negative after 24.8 days of uptime and wraps on the way.
+    (:test)
+    function testBuzzLogicNegativeAndWrappingTimer(logger as Test.Logger) as Boolean {
+        var negative = BuzzLogic.repeatAt(-10000);
+        var early = BuzzLogic.repeatDue(negative, -9800, false);
+        var onTime = BuzzLogic.repeatDue(negative, -9500, false);
+        var stale = BuzzLogic.repeatStale(negative, -6000);
+        var wrapped = BuzzLogic.repeatAt(2147483447);
+        var waiting = BuzzLogic.repeatDue(wrapped, 2147483547, false);
+        var after = BuzzLogic.repeatDue(wrapped, -2147483000, false);
+        var keep = BuzzLogic.repeatStale(wrapped, 2147483547);
+        var until = -2147483000;
+        var confirm = !LiftosaurLogic.isDue(until, 2147483000) && LiftosaurLogic.isDue(until, -2147482000) &&
+            !LiftosaurLogic.isDue(null, -1);
+        return clockCheck(logger, !early && onTime && stale, "negative times work") &&
+            clockCheck(logger, wrapped < 0 && !waiting && after && !keep && confirm,
+                "a due time behind the wrap works");
     }
 }

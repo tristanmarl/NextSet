@@ -8,6 +8,32 @@ module UploadStoreTests {
         private var _failNextKey as String? = null;
         public var writes as Array = [];
         public var reads as Array = [];
+        // The key property lives with the other values; these two flags break its write.
+        public var keyWriteFails as Boolean = false;
+        public var keyWriteMangles as Boolean = false;
+
+        // Also replaces the phone settings, so no test reads or writes the real properties.
+        public function initialize() {
+            Store.initialize();
+            Prefs.useTestStore({});
+        }
+
+        public function readKeyProperty() as String? {
+            return _values.hasKey("prop.key") ? _values["prop.key"] as String : "";
+        }
+
+        public function writeKeyProperty(key as String) as Boolean {
+            if (keyWriteFails) {
+                return false;
+            }
+            _values["prop.key"] = keyWriteMangles && key.length() > 0 ?
+                key.substring(0, key.length() - 1) as String : key;
+            return true;
+        }
+
+        public function removeKey(key as String) as Void {
+            _values.remove(key);
+        }
 
         public function readKey(key as String) as Object? {
             reads.add(key);

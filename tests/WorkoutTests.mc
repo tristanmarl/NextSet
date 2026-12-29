@@ -265,8 +265,7 @@ module WorkoutTests {
             check(logger, correctedValue["completedAt"] == 110 && correctedValue["updatedAt"] == 200,
                 "correcting a set preserves its original completion time") &&
             check(logger, SessionLogic.completeSet(completed2, firstId, 0, actual0, 210) == null &&
-                Model.sameString(SessionLogic.exerciseStatus(
-                    fixtureSessionExercise(undone, firstId) as Dictionary), "partial"),
+                ((fixtureSessionExercise(undone, firstId) as Dictionary)["slots"] as Array)[0]["completed"] == null,
                 "duplicate completion is rejected and undo reopens the exercise");
     }
 
@@ -368,7 +367,7 @@ module WorkoutTests {
         var controller = new SessionController(store);
         controller.retryUploads();
         var remainingJournal = store.loadRoutineSync();
-        var visibleRoutines = controller.routineTemplates();
+        var visibleRoutines = controller.routineDays();
         return check(logger, storedRoutine && storedConfig && storedJournal &&
                 SessionLogic.routineSyncAlreadyCommitted(5, 5) &&
                 SessionLogic.routineSyncAlreadyCommitted(5, 6) &&
@@ -536,14 +535,19 @@ module WorkoutTests {
             "incrementOverrides" => {}, "routines" => [{"id" => "old-local-routine"}],
             "routineNextEntrySeq" => 99});
         var controller = new SessionController(store);
-        var routines = controller.routineTemplates();
+        var routines = controller.routineDays();
         var rest = controller.defaultRestSec();
         var vibration = controller.vibrationEnabled();
-        var resetSaved = controller.setVibrationEnabled(false);
+        // The first config write after that: a sync pivot.
+        var routine = workoutFixtureRoutine(1) as Dictionary;
+        store.commitPair("routine." + (routine["id"] as String), routine);
+        var resetSaved = controller.applyRoutineSync({"sequence" => 1, "routineIds" => [routine["id"]],
+            "programId" => routine["programId"], "programName" => "P",
+            "nextWeek" => routine["week"], "nextDay" => routine["dayInWeek"]});
         var current = store.loadPair("config");
         var schemaFour = current != null && current["schemaVersion"] == 4 &&
-            current["nextSessionSeq"] == 5 && current["routineSyncSeq"] == 0 &&
-            (current["routineIds"] as Array).size() == 0;
+            current["nextSessionSeq"] == 5 && current["routineSyncSeq"] == 1 &&
+            (current["routineIds"] as Array).size() == 1;
         return check(logger, stored && routines.size() == 0 && rest == 90 && vibration &&
                 controller.errorCode() == Err.NONE,
                 "v3 Liftosaur-bound config is discarded in favor of empty v4/default settings") &&

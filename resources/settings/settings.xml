@@ -1,0 +1,35 @@
+<settings>
+    <setting propertyKey="@Properties.liftosaurKey" title="@Strings.SettingKey">
+        <settingConfig type="password" maxLength="128" />
+    </setting>
+    <setting propertyKey="@Properties.defaultRestSec" title="@Strings.SettingRest">
+        <settingConfig type="numeric" min="0" max="1800" />
+    </setting>
+    <setting propertyKey="@Properties.stepKg" title="@Strings.SettingStepKg">
+        <settingConfig type="list">
+            <listEntry value="50">@Strings.StepKg50</listEntry>
+            <listEntry value="100">@Strings.StepKg100</listEntry>
+            <listEntry value="125">@Strings.StepKg125</listEntry>
+            <listEntry value="200">@Strings.StepKg200</listEntry>
+            <listEntry value="250">@Strings.StepKg250</listEntry>
+            <listEntry value="500">@Strings.StepKg500</listEntry>
+        </settingConfig>
+    </setting>
+    <setting propertyKey="@Properties.stepLb" title="@Strings.SettingStepLb">
+        <settingConfig type="list">
+            <listEntry value="100">@Strings.StepLb100</listEntry>
+            <listEntry value="250">@Strings.StepLb250</listEntry>
+            <listEntry value="500">@Strings.StepLb500</listEntry>
+            <listEntry value="1000">@Strings.StepLb1000</listEntry>
+        </settingConfig>
+    </setting>
+    <setting propertyKey="@Properties.vibration" title="@Strings.SettingVibration">
+        <settingConfig type="boolean" />
+    </setting>
+    <setting propertyKey="@Properties.webhookUrl" title="@Strings.SettingWebhook">
+        <settingConfig type="password" maxLength="512" />
+    </setting>
+    <setting propertyKey="@Properties.saveGarminActivity" title="@Strings.SettingSaveActivity">
+        <settingConfig type="boolean" />
+    </setting>
+</settings>

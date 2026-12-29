@@ -98,27 +98,31 @@ module RestRingTests {
 
 ## Watchdog and memory
 
-A Connect IQ app is killed without warning when one callback runs too many bytecodes ("Watchdog Tripped Error - Code Executed Too Long") or when it runs out of memory. Neither can be caught. Both have happened on real Forerunner 255s, and the simulator enforces neither, so a change can pass every test and still crash on a watch. These decisions keep NextSet under the limits; please keep them when you change sync, upload or storage code.
+A Connect IQ app is killed without warning when one callback runs too many bytecodes ("Watchdog Tripped Error - Code Executed Too Long") or when it runs out of memory. Neither can be caught. Both have happened on real Forerunner 255s. The unit-test runner enforces neither, so a change can pass every test and still crash on a watch; a normal app run in the simulator does enforce the watchdog, and `scripts/watchdog.sh` uses that. These decisions keep NextSet under the limits; please keep them when you change sync, upload or storage code.
 
 **Watchdog: little work per callback**
 
+The limit is a number of bytecodes per callback, `watchdogCount` in the device's `simulator.json`: 120 000 on the Forerunner 255 and 255S, 240 000 on the other watches. `scripts/watchdog.sh` runs every heavy step with the largest data NextSet accepts and prints the share of the limit each one uses (default `fr255s`, about 5 minutes; it fails above 75 %). Run it after changes to sync, START, saving, upload or storage, and before every release.
+
 - **A reply is handled in steps.** The web callback for a sync reply only checks that the reply is for the expected program, week and day, and reads it once. Converting it into a routine, validating and saving it, and saving the sync progress each run in their own 150 ms timer callback (`LiftosaurSync.runPendingStep`). A real FR255 tripped the watchdog when one callback did all of this.
-- **Never walk a large reply twice** in one callback, and avoid Monkey C loops over every character of a long string: use native calls such as `String.find`. An earlier per-character scan of the program text tripped the FR255 watchdog (its budget is about 120 000 bytecodes per callback).
+- **Never walk a large reply twice** in one callback, and avoid Monkey C loops over every character of a long string: use native calls such as `String.find`. An earlier per-character scan of the program text tripped the FR255 watchdog.
 - **Keep the alert tick light.** No storage writes, FIT laps or requests in the timer tick that vibrates or redraws for a rest alert. Edits during a set stay in memory and are saved by a 2 s timer (`SessionController.updateDraft` / `flushDraft`). A firmware crash happened in that second.
+- **Load only what a screen shows.** Lists use `Store.peekRoutine`, `peekUpload` and `peekHistory`, which read a few fields; the full record is loaded and validated when it is used. The config never holds the routines.
+- **START, saving a workout and uploading are split into steps too**, each in its own timer callback. Do not merge them back.
 - **Validate stored data once per launch.** `Store` remembers the revision of every record it has checked or written and does not read or check it again.
 
 **Memory: hold as little as possible**
 
 - **Convert replies immediately and drop them.** A day reply becomes a compact routine and the raw reply is released before the next step. NextSet never keeps a raw Liftosaur reply.
 - **One request at a time**, and one reply in memory at a time.
-- **Check free memory before each sync request** (`LiftosaurLogic.syncMemoryNeed`). Below the need, NextSet first drops the cached routines (`SessionController.releaseConfigCache`), then stops with "Low memory" and a reason in Diagnostics instead of crashing.
+- **Check free memory before each sync request** (`LiftosaurLogic.syncMemoryNeed`). Below the need, NextSet stops with "Low memory" and a reason in Diagnostics instead of crashing.
 - **Load routines one at a time.** Each routine is stored separately and loaded when needed. The step that switches to newly synced routines checks them one by one.
 - **A reply too large for the watch** (CIQ -402 / -403) is a normal, recoverable error.
 - **Create timers on first use.** Watches allow only a few.
 
 **Finding out what happened**
 
-Because these crashes cannot be caught, heavy steps write a small breadcrumb to storage before they start and delete it when they finish (`source/Breadcrumb.mc`). After a crash, the next launch finds it and Settings → Diagnostics shows "Stopped in: day reply W1 D3, 38 KB free". Add a breadcrumb around new heavy work, but never in the per-second tick, alert code or the set-logging press. Store crash reports (`era` in the SDK) give the file and line.
+Because these crashes cannot be caught, heavy steps write a small breadcrumb to storage before they start and delete it when they finish (`source/Breadcrumb.mc`). After a crash, the next launch finds it and Settings → Diagnostics shows "Stopped in: day reply W1 D3, 38 KB free". After a crash in a sync or upload step, that work no longer starts by itself until the user asks for it (`Breadcrumb.hold`, `holdAfterCrash`), so one bad reply cannot crash the app at every launch. Automatic callers use `resumeUploads`, the user's own retry `retryUploads`. Add a breadcrumb around new heavy work, but never in the per-second tick, alert code or the set-logging press. Store crash reports (`era` in the SDK) give the file and line.
 
 **Measure on small watches.** Build and test on `fr255s` (MIP) and `fenix6xpro` (CIQ 3.4). For memory, temporary `System.getSystemStats().usedMemory` prints around the step give the peak; the simulator reports more total memory than a watch has, so compare differences, not totals.
 

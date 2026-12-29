@@ -88,7 +88,6 @@ module FuzzTests {
                     SessionLogic.activeSlot(exercise);
                     SessionLogic.lastLoggedSlot(exercise);
                     SessionLogic.nextSlot(exercise);
-                    SessionLogic.exerciseStatus(exercise);
                     SessionLogic.completedCount(exercise);
                     SessionLogic.supersetNext(s, id);
                     SessionLogic.supersetLabel(s, e);
@@ -249,11 +248,10 @@ module FuzzTests {
                     // Stored routines are validated on load; the consumers only see accepted ones.
                     if (Catalog.validRoutine(stored)) {
                         Catalog.routineTemplates(config);
-                        Catalog.allRoutineExercises(config);
-                    }
-                    var session = Catalog.createSession(id, "session-1", 1, 1790752141, null, config);
-                    if (session != null) {
-                        Model.validStoredSession(session, false);
+                        var session = Catalog.createSession(id, "session-1", 1, 1790752141, null, config);
+                        if (session != null) {
+                            Model.validStoredSession(session, false);
+                        }
                     }
                 } catch (ex) {
                     Fuzz.caught(logger, "createSession routine " + r.toString(), seed, ex);
@@ -378,7 +376,7 @@ module FuzzTests {
                 Model.validKg(v);
                 Model.load100(v);
                 Model.validLoadType(v);
-                Model.validPlanTarget(v, w);
+                Model.validPlanTargetKind(v, Model.loadKind(w));
                 Model.validWarmupTarget(v);
                 Model.weightLoad100(v);
                 Model.weightUnit(v);
@@ -402,7 +400,7 @@ module FuzzTests {
                 Model.validStoredSession(v, false);
                 Catalog.promptsOf(v);
                 LastPerformance.validCache(v);
-                LastPerformance.validCacheEntry(v, w);
+                LastPerformance.validCacheEntry(v, w, Fuzz.junk());
                 LiftosaurLogic.maskKey(v instanceof String ? v as String : "abc");
                 LiftosaurLogic.cleanKey(v instanceof String ? v as String : null);
                 LiftosaurLogic.summaryUpload(v instanceof String ? v as String : null, false, null);
@@ -503,9 +501,9 @@ module FuzzTests {
                 var noisyJob = Fuzz.rand(3) == 0 ? Fuzz.mutatedDict(job, 1 + Fuzz.rand(2)) : job;
                 try {
                     Fuzz.go("UploadMapping");
-                    UploadLogic.previewMaps(noisyJob, noisyReply);
-                    UploadLogic.withStartedWorkout(noisyJob, noisyReply);
-                    UploadLogic.mapWorkout(noisyJob, noisyReply, i % 2 == 0);
+                    UploadMaps.previewMaps(noisyJob, noisyReply);
+                    UploadMaps.withStartedWorkout(noisyJob, noisyReply);
+                    UploadMaps.map(noisyJob, noisyReply, i % 2 == 0);
                     if (i % 5 == 0) {
                         UploadLogic.makeJob(Fuzz.mutatedDict(session, 1 + Fuzz.rand(3)));
                     }
@@ -543,9 +541,14 @@ module FuzzTests {
                 if (Fuzz.rand(2) == 0) {
                     // Advance the job to the "sets" state with a good start reply first.
                     controller.handleApiResponse(Liftosaur.REQ_UPLOAD_START, "session-1", 200, reply);
+                    SyncStageTests.syncSettle(controller);
                 }
                 controller.handleApiResponse(purpose, "session-1", code, data);
+                SyncStageTests.syncSettle(controller);
                 controller.handleApiResponse(purpose, i % 3 == 0 ? null : "session-9", code, data);
+                if (i % 3 != 0) {
+                    SyncStageTests.syncSettle(controller);
+                }
                 controller.uploadStatuses();
                 controller.uploadSummary();
                 controller.activityLabel();
@@ -625,8 +628,7 @@ module FuzzTests {
                 controller.session();
                 controller.errorMessage();
                 controller.historySessions();
-                controller.routineTemplates();
-                controller.programExercises();
+                controller.routineDays();
                 controller.nextRoutineId();
                 controller.defaultRestSec();
                 controller.vibrationEnabled();
@@ -864,8 +866,8 @@ module FuzzTests {
                             UploadLogic.startBody(record);
                             UploadLogic.finishBody(record);
                             UploadLogic.setsDone(record);
-                            UploadLogic.mapWorkout(record, reply, true);
-                            UploadLogic.previewMaps(record, reply);
+                            UploadMaps.map(record, reply, true);
+                            UploadMaps.previewMaps(record, reply);
                         }
                     } catch (ex) {
                         Fuzz.caught(logger, "stored sweep " + f.toString(), 19000 + n, ex);

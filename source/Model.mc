@@ -2,7 +2,6 @@ import Toybox.Lang;
 import Toybox.Math;
 
 module Model {
-    const MAX_EXERCISES = 32;
     const MAX_TEMPLATES = 8;
     // Total days over all weeks of a program (only the current week is ever synced).
     const MAX_PROGRAM_DAYS = 160;
@@ -34,10 +33,10 @@ module Model {
             return false;
         }
         var id = value as String;
-        if (byteLength(id) < 1 || byteLength(id) > 40) {
+        var bytes = id.toUtf8Array();
+        if (bytes.size() < 1 || bytes.size() > 40) {
             return false;
         }
-        var bytes = id.toUtf8Array();
         for (var i = 0; i < bytes.size(); i++) {
             var char = bytes[i];
             if (!(char >= 97 && char <= 122) &&
@@ -117,11 +116,7 @@ module Model {
             KIND_BODYWEIGHT : (sameString(type, "timed") ? KIND_TIMED : -1));
     }
 
-    function validPlanTarget(target as Object?, type as Object?) as Boolean {
-        return validPlanTargetKind(target, loadKind(type));
-    }
-
-    // validPlanTarget with the load type already resolved (loadKind), for loops over sets.
+    // A planned set of a routine or session, with the load type as loadKind (for loops over sets).
     function validPlanTargetKind(target as Object?, kind as Number) as Boolean {
         if (!(target instanceof Dictionary)) {
             return false;
@@ -286,10 +281,6 @@ module Model {
         return set["setTimer"] instanceof Number && reps == 1;
     }
 
-    function validLiftosaurSet(set as Object?) as Boolean {
-        return liftosaurSetProblem(set) == null;
-    }
-
     // Why a Liftosaur exercise entry is not usable, or null ("Name: reason").
     function liftosaurEntryProblem(entry as Object?) as String? {
         if (!(entry instanceof Dictionary)) {
@@ -348,10 +339,6 @@ module Model {
         return null;
     }
 
-    function validLiftosaurEntry(entry as Object?) as Boolean {
-        return liftosaurEntryProblem(entry) == null;
-    }
-
     // Why a Liftosaur workout reply is not usable, or null ("W1 D2 Squat: reason").
     function liftosaurWorkoutProblem(reply as Object?) as String? {
         if (!(reply instanceof Dictionary)) {
@@ -382,7 +369,7 @@ module Model {
                 MAX_ENTRIES.toString() + ")";
         }
         var totalSets = 0;
-        var setIds = [];
+        var setIds = {};
         var values = entries as Array;
         for (var i = 0; i < values.size(); i++) {
             var problem = liftosaurEntryProblem(values[i]);
@@ -402,12 +389,11 @@ module Model {
                 var sourceSets = sourceArrays[a] as Array;
                 for (var s = 0; s < sourceSets.size(); s++) {
                     var setId = (sourceSets[s] as Dictionary)["setId"];
-                    for (var prior = 0; prior < setIds.size(); prior++) {
-                        if (sameString(setIds[prior], setId)) {
-                            return prefix + ": duplicate set id";
-                        }
+                    // A string: liftosaurEntryProblem accepted the set.
+                    if (setIds.hasKey(setId as String)) {
+                        return prefix + ": duplicate set id";
                     }
-                    setIds.add(setId);
+                    setIds[setId as String] = true;
                 }
             }
         }
@@ -454,6 +440,7 @@ module Model {
                 !validText(item["equipment"], 48, true) ||
                 !validText(item["superset"], 24, true) ||
                 !(item["unilateral"] instanceof Boolean) ||
+                (item["askLoad"] != null && !(item["askLoad"] instanceof Boolean)) ||
                 kind < 0 ||
                 !(kind == KIND_WEIGHT ? validUnit(item["unit"]) &&
                     inRange(item["increment100"], 25, 10000, false) &&
@@ -594,6 +581,47 @@ module Model {
         return true;
     }
 
+    // Names of exercises the upload could not match in Liftosaur's workout.
+    function validMissed(names as Object?) as Boolean {
+        if (names == null) {
+            return true;
+        }
+        if (!(names instanceof Array) || (names as Array).size() > MAX_ENTRIES) {
+            return false;
+        }
+        for (var i = 0; i < (names as Array).size(); i++) {
+            if (!validNonblankText((names as Array)[i], 64)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // What UploadLogic.mapChecked adds to a valid job, without walking the job again (that and
+    // the mapping do not fit one callback): every mapped set already passed validMappedSet.
+    function validMappedJob(job as Dictionary) as Boolean {
+        if (((job["setsBody"] as Dictionary)["sets"] as Array).size() > MAX_SETS_PER_WORKOUT ||
+            !validExtraWarmups(job["extraWarmups"]) || !validMissed(job["missed"])) {
+            return false;
+        }
+        // The append ids may have been replaced: still unique.
+        var appendIds = {};
+        var exercises = job["exercises"] as Array;
+        for (var i = 0; i < exercises.size(); i++) {
+            var sets = (exercises[i] as Dictionary)["sets"] as Array;
+            for (var s = 0; s < sets.size(); s++) {
+                var appendId = (sets[s] as Dictionary)["appendId"];
+                if (appendId != null) {
+                    if (!validAppendId(appendId) || appendIds.hasKey(appendId as String)) {
+                        return false;
+                    }
+                    appendIds[appendId as String] = true;
+                }
+            }
+        }
+        return true;
+    }
+
     function validUpload(payload as Object?) as Boolean {
         if (!(payload instanceof Dictionary)) {
             return false;
@@ -627,7 +655,7 @@ module Model {
             return false;
         }
         var totalSets = 0;
-        var appendIds = [];
+        var appendIds = {};
         var items = exercises as Array;
         for (var i = 0; i < items.size(); i++) {
             if (!(items[i] instanceof Dictionary)) {
@@ -683,12 +711,10 @@ module Model {
                     return false;
                 }
                 if (appendId != null) {
-                    for (var a = 0; a < appendIds.size(); a++) {
-                        if (sameString(appendIds[a], appendId)) {
-                            return false;
-                        }
+                    if (appendIds.hasKey(appendId as String)) {
+                        return false;
                     }
-                    appendIds.add(appendId);
+                    appendIds[appendId as String] = true;
                 }
                 previousSet = set["set"] as Number;
             }
@@ -697,7 +723,7 @@ module Model {
                 return false;
             }
         }
-        if (!validExtraWarmups(job["extraWarmups"])) {
+        if (!validExtraWarmups(job["extraWarmups"]) || !validMissed(job["missed"])) {
             return false;
         }
         if (totalSets < 1 || totalSets > MAX_SETS_PER_WORKOUT) {
@@ -780,7 +806,7 @@ module Model {
             sameString(fitState, "saving") || sameString(fitState, "saved") ||
             sameString(fitState, "unknown") || sameString(fitState, "discarded") ||
             sameString(fitState, "discard_failed") ||
-            sameString(fitState, "discarding"))) {
+            sameString(fitState, "discarding") || sameString(fitState, "off"))) {
             return false;
         }
         if (sameString(status, "finalizing")) {
@@ -854,6 +880,7 @@ module Model {
                 !validText(item["equipment"], 48, true) ||
                 !validText(item["superset"], 24, true) ||
                 (item["unilateral"] != null && !(item["unilateral"] instanceof Boolean)) ||
+                (item["askLoad"] != null && !(item["askLoad"] instanceof Boolean)) ||
                 !inRange(planned, 1, MAX_SETS, false) ||
                 !(slots instanceof Array) || (slots as Array).size() != planned ||
                 !(item["closedEarly"] instanceof Boolean) ||
@@ -978,29 +1005,52 @@ module Model {
         return true;
     }
 
+    // validSavedDraft and validCompletedSet run for every stored set (up to 60 in one callback),
+    // so ranges are checked in place rather than with an inRange call per field.
     function validSavedDraft(type as Object?, draft as Object?) as Boolean {
         if (!(draft instanceof Dictionary)) {
             return false;
         }
         var values = draft as Dictionary;
         // leftSec: the left side of a one-sided timed set, held before the right side.
-        if (!inRange(values["leftSec"], 1, MAX_DURATION_SEC, true) ||
-            !inRange(values["load100"], 0, MAX_LOAD100, true) ||
-            !inRange(values["reps"], 1, MAX_REPS, true) ||
-            !inRange(values["durationSec"], 1, MAX_DURATION_SEC, true) ||
-            !inRange(values["measuredSec"], 0, MAX_DURATION_SEC, true) ||
-            (values["durationEdited"] != null && !(values["durationEdited"] instanceof Boolean)) ||
-            (values["targetAlertConsumed"] != null &&
-             !(values["targetAlertConsumed"] instanceof Boolean))) {
+        var left = values["leftSec"];
+        var load = values["load100"];
+        var reps = values["reps"];
+        var duration = values["durationSec"];
+        var measured = values["measuredSec"];
+        var edited = values["durationEdited"];
+        var alerted = values["targetAlertConsumed"];
+        // One field per statement: one long expression ran the type checker out of memory.
+        if (left != null && !(left instanceof Number && left >= 1 && left <= MAX_DURATION_SEC)) {
+            return false;
+        }
+        if (load != null && !(load instanceof Number && load >= 0 && load <= MAX_LOAD100)) {
+            return false;
+        }
+        if (reps != null && !(reps instanceof Number && reps >= 1 && reps <= MAX_REPS)) {
+            return false;
+        }
+        if (duration != null &&
+            !(duration instanceof Number && duration >= 1 && duration <= MAX_DURATION_SEC)) {
+            return false;
+        }
+        if (measured != null &&
+            !(measured instanceof Number && measured >= 0 && measured <= MAX_DURATION_SEC)) {
+            return false;
+        }
+        if (edited != null && !(edited instanceof Boolean)) {
+            return false;
+        }
+        if (alerted != null && !(alerted instanceof Boolean)) {
             return false;
         }
         if (sameString(type, "weight") || sameString(type, "assistance")) {
-            return values["durationSec"] == null;
+            return duration == null;
         }
         if (sameString(type, "bodyweight")) {
-            return values["load100"] == null && values["durationSec"] == null;
+            return load == null && duration == null;
         }
-        return values["load100"] == null && values["reps"] == null;
+        return load == null && reps == null;
     }
 
     function validCompletedSet(type as Object?, completed as Object?, slot as Number) as Boolean {
@@ -1008,26 +1058,53 @@ module Model {
             return false;
         }
         var set = completed as Dictionary;
-        if (set["slot"] != slot || !inRange(set["sequence"], 1, 2147483647, false) ||
-            !inRange(set["completedAt"], 0, 2147483647, false) ||
-            (set["updatedAt"] != null && !inRange(set["updatedAt"], 0, 2147483647, false)) ||
-            (set["activeSec"] != null && !inRange(set["activeSec"], 0, MAX_DURATION_SEC, false)) ||
-            !inRange(set["rpe10"], 10, 100, true) ||
-            !inRange(set["durationLeftSec"], 1, MAX_DURATION_SEC, true)) {
+        var sequence = set["sequence"];
+        var at = set["completedAt"];
+        var updated = set["updatedAt"];
+        var active = set["activeSec"];
+        var rpe = set["rpe10"];
+        var left = set["durationLeftSec"];
+        if (set["slot"] != slot) {
             return false;
         }
+        if (!(sequence instanceof Number && sequence >= 1)) {
+            return false;
+        }
+        if (!(at instanceof Number && at >= 0)) {
+            return false;
+        }
+        if (updated != null && !(updated instanceof Number && updated >= 0)) {
+            return false;
+        }
+        if (active != null &&
+            !(active instanceof Number && active >= 0 && active <= MAX_DURATION_SEC)) {
+            return false;
+        }
+        if (rpe != null && !(rpe instanceof Number && rpe >= 10 && rpe <= 100)) {
+            return false;
+        }
+        if (left != null && !(left instanceof Number && left >= 1 && left <= MAX_DURATION_SEC)) {
+            return false;
+        }
+        var load = set["load100"];
+        var reps = set["reps"];
+        var duration = set["durationSec"];
+        var countsReps = reps instanceof Number && reps >= 1 && reps <= MAX_REPS;
         if (sameString(type, "weight") || sameString(type, "assistance")) {
-            return inRange(set["load100"], 0, MAX_LOAD100, false) &&
-                inRange(set["reps"], 1, MAX_REPS, false) && set["durationSec"] == null;
+            var loaded = load instanceof Number && load >= 0 && load <= MAX_LOAD100;
+            return loaded && countsReps && duration == null;
         }
         if (sameString(type, "bodyweight")) {
-            return set["load100"] == null && inRange(set["reps"], 1, MAX_REPS, false) &&
-                set["durationSec"] == null;
+            return load == null && countsReps && duration == null;
         }
-        return set["load100"] == null && set["reps"] == null &&
-            inRange(set["durationSec"], 1, MAX_DURATION_SEC, false) &&
-            (sameString(set["durationSource"], "manual") ||
-             sameString(set["durationSource"], "measured"));
+        if (load != null || reps != null) {
+            return false;
+        }
+        if (!(duration instanceof Number && duration >= 1 && duration <= MAX_DURATION_SEC)) {
+            return false;
+        }
+        var source = set["durationSource"];
+        return sameString(source, "manual") || sameString(source, "measured");
     }
 
     function validSessionPointer(pointer as Object?, exercises as Array) as Boolean {

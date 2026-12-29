@@ -234,17 +234,6 @@ module SyncStageTests {
     }
 
     (:test)
-    function testReleasedConfigReloadsLazily(logger as Test.Logger) as Boolean {
-        var store = stageStore(stageJournalFor("1cc9198d"));
-        var controller = new SessionController(store);
-        var before = controller.routineTemplates().size();
-        controller.releaseConfigCache();
-        var after = controller.routineTemplates().size();
-        return WorkoutTests.check(logger, before == 1 && after == 1 && controller.errorCode() == Err.NONE,
-            "the routines reload from storage after the cache is released");
-    }
-
-    (:test)
     function testPlanTargetKindsMatchTypeNames(logger as Test.Logger) as Boolean {
         var weightSet = {"reps" => 5, "load100" => 10000};
         var bodySet = {"reps" => 5, "load100" => null};
@@ -252,8 +241,7 @@ module SyncStageTests {
         var ok = WorkoutTests.check(logger, Model.loadKind("weight") == Model.KIND_WEIGHT &&
             Model.loadKind("bodyweight") == Model.KIND_BODYWEIGHT &&
             Model.loadKind("timed") == Model.KIND_TIMED && Model.loadKind("x") < 0, "load kinds");
-        ok = WorkoutTests.check(logger, Model.validPlanTarget(weightSet, "weight") &&
-            Model.validPlanTargetKind(weightSet, Model.KIND_WEIGHT) &&
+        ok = WorkoutTests.check(logger, Model.validPlanTargetKind(weightSet, Model.KIND_WEIGHT) &&
             !Model.validPlanTargetKind(weightSet, Model.KIND_BODYWEIGHT) &&
             !Model.validPlanTargetKind(weightSet, Model.KIND_TIMED), "a weight set fits only weight") && ok;
         ok = WorkoutTests.check(logger, Model.validPlanTargetKind(bodySet, Model.KIND_BODYWEIGHT) &&

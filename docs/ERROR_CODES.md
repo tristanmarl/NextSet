@@ -3,7 +3,12 @@
 Since 0.6.5, a failed Liftosaur request shows its code:
 
 - **Settings → Test key**: "No response · CIQ -300" (a temporary problem, worth retrying) or "Request failed · HTTP 404" / "Request failed · CIQ -400" (anything else). A wrong key or missing Premium still reads "Key rejected", no phone connection "Phone not connected".
-- **Home after a failed sync**: "Sync failed · CIQ -400". Temporary problems show "No response · will retry" instead and are retried automatically; -402 / -403 show "Liftosaur response too large; try later".
+- **Home after a failed sync**: "Sync failed · CIQ -400". Temporary problems show "No response · will retry" instead and are retried automatically; -402 / -403 show "Reply too large · retry later".
+- **No answer at all**: since 0.7.0 NextSet gives up after two minutes (Test key after 60 seconds) and treats it like CIQ -300: "No response · will retry".
+- **The automatic sync at launch** shows nothing when it fails, as long as routines are on the watch. Its code is in Diagnostics.
+- **"Garmin sync failed" on Home** (with a code) is about the [webhook](WEBHOOK.md): with "Save Garmin activity" off, the workout did not reach Garmin Connect. The code is the receiver's answer. Diagnostics shows it as "Webhook: HTTP 412".
+- **"Sync crashed · MENU sync" on Home**: the last routine sync stopped the app (usually out of memory), so it no longer starts by itself. Choose Sync routines to try again. Diagnostics shows the step ("Stopped in: …").
+- **"Upload crashed · MENU retry" on Home**: the same for a workout upload. Choose Retry workout upload (or START: Sync to Liftosaur on the summary) to try again, or Skip this upload. An app update also ends both holds.
 - **Settings → Diagnostics** keeps the code of the last failed sync request ("Last sync: Request failed: CIQ -400") until the next successful sync.
 
 "HTTP n" is Liftosaur's answer. "CIQ n" comes from the watch or the Garmin Connect app on the phone: on Bluetooth the watch does not go online itself, Garmin Connect sends the request and passes the reply back. On a watch with Wi-Fi and the phone's Bluetooth off, the watch sends the request directly.

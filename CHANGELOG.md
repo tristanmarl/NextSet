@@ -2,6 +2,19 @@
 
 NextSet is an unofficial companion for Liftosaur. It is not made or endorsed by Liftosaur and needs Liftosaur Premium for API access.
 
+## 0.7.0
+- **Settings on the phone.** The Liftosaur key, default rest, weight step (kg and lb) and vibration are now in NextSet's settings in Garmin Connect, so you can paste the key instead of typing it on the watch. The first sync starts by itself.
+- **Exercises without a planned weight ask for it.** A program line such as `Triceps Dip, Leverage Machine / 2x12` was treated as a bodyweight exercise and uploaded with 0 kg. NextSet now starts at your last logged weight, or asks for the weight before the first set. Real bodyweight exercises stay as they are.
+- **Always the current plan.** Opening NextSet refreshes the routines when the last sync is more than six hours old. Without a connection the synced routines stay in use.
+- **A workout that no longer fits your program does not hold back the others.** The remaining workouts upload; that one stays in the queue with its error.
+- **Missing exercises are reported.** When Liftosaur's workout no longer has an exercise you logged, the upload says "Uploaded · 1 exercise missing" and Settings → Diagnostics names it. Before, it was left out without a word.
+- **A request without an answer no longer blocks everything.** NextSet gives up after two minutes and tries again later. Before, sync and upload stayed stuck until the app was restarted.
+- **No more crash with very full training days.** A watch stops an app that computes for too long in one go. Days near NextSet's limit of 60 sets could trigger that on the Forerunner 255 and 255S while syncing, opening the app, pressing START or reopening a running workout; programs with many such days could do it on other watches too. That work now runs in short steps. Checked in the simulator, which enforces the same limit, not yet on a real Forerunner 255.
+- **No crash loop.** If a sync or an upload still stops the app, NextSet no longer starts it by itself the next time you open it. Home says "Sync crashed · MENU sync" or "Upload crashed · MENU retry", and you decide when to try again.
+- **Sync needs less memory** on the Forerunner 255 and 255S, where large days could run out of it.
+- **Nothing cut off on Home and in History.** Six error messages on Home were wider than the screen, and History shortened exercise names it had room for. Long messages now use two lines on small watches.
+- **Webhook (optional).** NextSet can call a web address after an upload, for example to start liftosaur2garmin. "Save Garmin activity" can be switched off when the other service creates the activity. See [docs/WEBHOOK.md](docs/WEBHOOK.md).
+
 ## 0.6.6
 - **Fixes Test key and sync on the fenix 7 and fenix 8.** Every request failed with "Request failed · CIQ -200" because NextSet sent a header these watches reject. GET requests no longer send it, and uploads send it in the form Garmin documents.
 - **Test key no longer waits forever.** Without an answer it shows "No response after 60 s" instead of "Testing".

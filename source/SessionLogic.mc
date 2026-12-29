@@ -240,6 +240,12 @@ module SessionLogic {
         return changed;
     }
 
+    // A working set of an exercise whose weight the lifter has not entered yet (askLoad) cannot
+    // be logged: the set screen asks for the weight first. Warmups are not held back.
+    function needsLoad(exercise as Dictionary, slot as Number) as Boolean {
+        return slot < Model.WARMUP_BASE && exercise["askLoad"] == true;
+    }
+
     function validActual(exercise as Dictionary, actual as Dictionary) as Boolean {
         var type = exercise["loadType"];
         if (Model.sameString(type, "weight") || Model.sameString(type, "assistance")) {
@@ -275,7 +281,7 @@ module SessionLogic {
         var exercises = session["exercises"] as Array;
         var exercise = exercises[index] as Dictionary;
         var existing = Model.slotAt(exercise, slotIndex);
-        if (exercise["closedEarly"] || existing == null ||
+        if (exercise["closedEarly"] || existing == null || needsLoad(exercise, slotIndex) ||
             (existing as Dictionary)["completed"] != null || !validActual(exercise, actual)) {
             return null;
         }
@@ -435,6 +441,8 @@ module SessionLogic {
         var draft = slot["draft"] as Dictionary;
         draft[field] = value;
         if (Model.sameString(field, "load100") && slotIndex < Model.WARMUP_BASE) {
+            // Entered (0 included: "no added weight").
+            changedExercise.remove("askLoad");
             updateFollowingLoads(changedExercise, slotIndex, value);
         }
         if (Model.sameString(type, "timed") && Model.sameString(field, "durationSec")) {
@@ -604,25 +612,6 @@ module SessionLogic {
         return (current["superset"] as String) + position.toString();
     }
 
-    // The exercise whose last logged set "Edit last set" should change: the session's latest set
-    // when it belongs to this exercise's superset, else this exercise's own last set.
-    function lastEditEntryId(session as Dictionary, entryId as String) as String? {
-        var pointer = session["lastCompleted"];
-        var own = exerciseIndex(session, entryId);
-        if (own < 0) {
-            return null;
-        }
-        var exercises = session["exercises"] as Array;
-        if (pointer instanceof Dictionary && !Model.sameString(pointer["entryId"], entryId)) {
-            var other = exerciseIndex(session, pointer["entryId"] as String);
-            if (other >= 0 && sameGroup(exercises[own] as Dictionary, exercises[other] as Dictionary) &&
-                hasLogged(exercises[other] as Dictionary)) {
-                return pointer["entryId"] as String;
-            }
-        }
-        return hasLogged(exercises[own] as Dictionary) ? entryId : null;
-    }
-
     // Where the lifter goes after the rest that follows entryId: the next open set, or null.
     function nextUp(session as Dictionary, entryId as String) as Dictionary? {
         var index = exerciseIndex(session, entryId);
@@ -714,10 +703,6 @@ module SessionLogic {
         return last;
     }
 
-    function hasLogged(exercise as Dictionary) as Boolean {
-        return completedCount(exercise) > 0 || completedWarmups(exercise) > 0;
-    }
-
     // Marks the remaining warmups of an exercise as skipped.
     function skipWarmups(session as Dictionary, entryId as String) as Dictionary? {
         var index = exerciseIndex(session, entryId);
@@ -739,18 +724,6 @@ module SessionLogic {
             }
         }
         return count;
-    }
-
-    function exerciseStatus(exercise as Dictionary) as String {
-        var done = completedCount(exercise);
-        var planned = exercise["plannedSetCount"] as Number;
-        if (done == planned) {
-            return "full";
-        }
-        if (exercise["closedEarly"]) {
-            return "closed";
-        }
-        return done > 0 ? "partial" : "empty";
     }
 
     function nextSlot(exercise as Dictionary) as Number {

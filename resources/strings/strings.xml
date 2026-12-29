@@ -1,7 +1,7 @@
 <strings xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://developer.garmin.com/downloads/connect-iq/resources.xsd">
     <string id="AppName">NextSet</string>
     <!-- Keep equal to the version in manifest.xml; written into the FIT session summary. -->
-    <string id="AppVersion">0.6.6</string>
+    <string id="AppVersion">0.7.0</string>
     <string id="FitExercise">Exercise</string>
     <string id="FitSet">Set</string>
     <string id="FitReps">Reps</string>
@@ -15,4 +15,21 @@
     <string id="FitUnitKg">kg</string>
     <string id="FitUnitSec">s</string>
     <string id="FitUnitNone"> </string>
+    <string id="SettingKey">Liftosaur key</string>
+    <string id="SettingRest">Default rest (seconds)</string>
+    <string id="SettingStepKg">Weight step (kg)</string>
+    <string id="SettingStepLb">Weight step (lb)</string>
+    <string id="SettingVibration">Vibration</string>
+    <string id="SettingWebhook">Webhook URL (https)</string>
+    <string id="SettingSaveActivity">Save Garmin activity (turn off only if a webhook receiver creates it)</string>
+    <string id="StepKg50">0.5 kg</string>
+    <string id="StepKg100">1 kg</string>
+    <string id="StepKg125">1.25 kg</string>
+    <string id="StepKg200">2 kg</string>
+    <string id="StepKg250">2.5 kg</string>
+    <string id="StepKg500">5 kg</string>
+    <string id="StepLb100">1 lb</string>
+    <string id="StepLb250">2.5 lb</string>
+    <string id="StepLb500">5 lb</string>
+    <string id="StepLb1000">10 lb</string>
 </strings>

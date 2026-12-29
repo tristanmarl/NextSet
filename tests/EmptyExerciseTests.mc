@@ -109,11 +109,11 @@ module EmptyExerciseTests {
         var front = Phase2Tests.phase2ApiWorkout("DayBx", 1111111111111l, "Row", false, false, "pw");
         var rowEntry = entriesOf(front)[0];
         SyncProblemTests.problemWorkout(front)["entries"] = [emptyEntry([]), rowEntry];
-        var maps = UploadLogic.previewMaps(job, preview);
-        var mapsFront = UploadLogic.previewMaps(job, front);
+        var maps = UploadMaps.previewMaps(job, preview);
+        var mapsFront = UploadMaps.previewMaps(job, front);
         var exact = SyncProblemTests.problemWorkout(preview);
         exact["startTime"] = job["startTime"];
-        var started = UploadLogic.withStartedWorkout(job, preview);
+        var started = UploadMaps.withStartedWorkout(job, preview);
         var ok = WorkoutTests.check(logger, maps && mapsFront,
             "the preview maps a reply that holds an exercise without sets");
         return WorkoutTests.check(logger, started != null,

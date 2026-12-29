@@ -27,7 +27,7 @@ module AmrapRestTests {
             (slots[1] as Dictionary)["restSec"] == 120;
         var slotAmrap = (slots[0] as Dictionary)["amrap"] == null &&
             (slots[1] as Dictionary)["amrap"] == true;
-        var valid = Model.validPlanTarget(second, "weight");
+        var valid = Model.validPlanTargetKind(second, Model.KIND_WEIGHT);
         var ok = WorkoutTests.check(logger, restOk, "each set target carries its own timer");
         ok = WorkoutTests.check(logger, amrapOk, "only the AMRAP set carries the flag") && ok;
         ok = WorkoutTests.check(logger, slotRest && slotAmrap, "slots copy per-set rest and AMRAP") && ok;
@@ -87,7 +87,7 @@ module AmrapRestTests {
         var last = (parts[parts.size() - 1] as Array)[0];
         var preview = Navigator.targetPreview(
             ((Catalog.parseRoutine(amrapRestReply(), 1, 1) as Dictionary)["entries"] as Array)[0]["setTargets"] as Array,
-            "weight");
+            "weight", false);
         var ok = WorkoutTests.check(logger, Model.sameString(plain, "10"), "a normal set shows plain reps");
         ok = WorkoutTests.check(logger, Model.sameString(amrap, "10+"), "an AMRAP set shows N+") && ok;
         ok = WorkoutTests.check(logger, Model.sameString(line, "60 kg × 10+"), "the next-set line shows N+") && ok;

@@ -7,10 +7,23 @@ module Phase2Tests {
 
     function phase2ApiSet(id as String, index as Number, weight as String, reps as Number,
                          timer as Number?, unilateral as Boolean, warmup as Boolean) as Dictionary {
+        var loaded = !weight.equals("0kg") && !weight.equals("0lb");
         return {"setId" => id, "index" => index, "isWarmup" => warmup,
             "reps" => reps, "minReps" => null, "isAmrap" => false,
-            "weight" => weight, "isUnilateral" => unilateral, "timer" => 90,
+            "weight" => weight, "originalWeight" => weight,
+            "plates" => loaded ? [{"weight" => "20kg", "num" => 1},
+                {"weight" => "5kg", "num" => 1}] : [],
+            "loading" => loaded ? phase2Loading(weight) : null,
+            "isUnilateral" => unilateral, "timer" => 90,
             "setTimer" => timer, "completed" => null};
+    }
+
+    // The server's "how to load it" block of a weighted set (plate shape). NextSet ignores it.
+    function phase2Loading(total as String) as Dictionary {
+        return {"unit" => "kg", "instruction" => {"type" => "plates", "sides" => 2,
+            "horns" => [{"plates" => [{"weight" => {"value" => 20, "unit" => "kg"}, "num" => 1},
+                {"weight" => {"value" => 5, "unit" => "kg"}, "num" => 1}]}]},
+            "total" => total, "exact" => true};
     }
 
     function phase2ApiWorkout(name as String, startTime as Long, entryName as String,
@@ -215,7 +228,7 @@ module Phase2Tests {
         var job = UploadLogic.makeJob(session) as Dictionary;
         var startTime = job["startTime"] as Long;
         var rawReply = phase2ApiWorkout("DayBx", startTime, "Row", false, false, "plan");
-        var started = UploadLogic.withStartedWorkout(job, rawReply);
+        var started = UploadMaps.withStartedWorkout(job, rawReply);
         if (started == null) {
             return WorkoutTests.check(logger, false, "valid /start response maps completed sets by exact name and slot");
         }
@@ -231,7 +244,7 @@ module Phase2Tests {
         done["state"] = "done";
         done.remove("setsBody");
         var mismatch = phase2ApiWorkout("Wrong day", startTime, "Row", false, false, "other");
-        var retried = UploadLogic.withStartedWorkout(saved, mismatch);
+        var retried = UploadMaps.withStartedWorkout(saved, mismatch);
         var wrongStart = phase2ApiWorkout("DayBx", startTime + 1, "Row", false, false, "start");
         var wrongCoordinates = phase2ApiWorkout("DayBx", startTime, "Row", false, false, "coords");
         var wrongCoordinateWorkout = ((wrongCoordinates["data"] as Dictionary)["workout"] as Dictionary);
@@ -283,12 +296,12 @@ module Phase2Tests {
                 "sets success advances to finish; finish notes include substitutions; done is valid") &&
             WorkoutTests.check(logger, retried == null,
                 "start response with the wrong day name is blocked before set writes") &&
-            WorkoutTests.check(logger, UploadLogic.withStartedWorkout(job, typeMismatch) == null &&
-                UploadLogic.withStartedWorkout(job, unilateralMismatch) == null,
+            WorkoutTests.check(logger, UploadMaps.withStartedWorkout(job, typeMismatch) == null &&
+                UploadMaps.withStartedWorkout(job, unilateralMismatch) == null,
                 "start response with changed exercise type or unilateral setting is blocked") &&
-            WorkoutTests.check(logger, UploadLogic.withStartedWorkout(job, wrongStart) == null &&
-                UploadLogic.withStartedWorkout(job, wrongCoordinates) == null &&
-                UploadLogic.withStartedWorkout(job, wrongProgram) == null,
+            WorkoutTests.check(logger, UploadMaps.withStartedWorkout(job, wrongStart) == null &&
+                UploadMaps.withStartedWorkout(job, wrongCoordinates) == null &&
+                UploadMaps.withStartedWorkout(job, wrongProgram) == null,
                 "start response must preserve the exact timestamp, program, week, and day") &&
             WorkoutTests.check(logger, !Model.validUpload(wrongTimedShape) && !Model.validUpload(missingAppendId),
                 "queued sets must match their load type and extra slots must retain append IDs") &&
@@ -302,10 +315,10 @@ module Phase2Tests {
         var job = UploadLogic.makeJob(session) as Dictionary;
         var startTime = job["startTime"] as Long;
         var reply = phase2ApiWorkout("DayBx", startTime, "Row", false, false, "plan");
-        var first = UploadLogic.withStartedWorkout(job, reply) as Dictionary;
+        var first = UploadMaps.withStartedWorkout(job, reply) as Dictionary;
         var firstSetId = (((first["setsBody"] as Dictionary)["sets"] as Array)[0] as Dictionary)["setId"];
         var changed = phase2ApiWorkout("DayBx", startTime, "Row", false, false, "newids");
-        var resumed = UploadLogic.withStartedWorkout(first, changed) as Dictionary;
+        var resumed = UploadMaps.withStartedWorkout(first, changed) as Dictionary;
         var retrySetId = (((resumed["setsBody"] as Dictionary)["sets"] as Array)[0] as Dictionary)["setId"];
         var ids = [];
         for (var i = 0; i < 4; i++) {
@@ -321,7 +334,7 @@ module Phase2Tests {
         var plannedSetTwo = (collisionSets[1] as Dictionary);
         var appendId = ((((job["exercises"] as Array)[0] as Dictionary)["sets"] as Array)[1] as Dictionary)["appendId"];
         plannedSetTwo["setId"] = appendId;
-        var collisionStarted = UploadLogic.withStartedWorkout(job, collisionReply) as Dictionary;
+        var collisionStarted = UploadMaps.withStartedWorkout(job, collisionReply) as Dictionary;
         var collisionMapped = (((collisionStarted["setsBody"] as Dictionary)["sets"] as Array)[1] as Dictionary);
         return WorkoutTests.check(logger, Model.sameString(firstSetId, retrySetId),
                 "a resumed start handshake preserves the exact saved sets body despite regenerated preview IDs") &&
@@ -340,14 +353,14 @@ module Phase2Tests {
         var timedJob = UploadLogic.makeJob(timedSession) as Dictionary;
         var timedStart = timedJob["startTime"] as Long;
         var timedReply = phase2ApiWorkout("DayBx", timedStart, "Row", true, false, "time");
-        var timedStarted = UploadLogic.withStartedWorkout(timedJob, timedReply) as Dictionary;
+        var timedStarted = UploadMaps.withStartedWorkout(timedJob, timedReply) as Dictionary;
         var timedSet = ((((timedStarted["setsBody"] as Dictionary)["sets"] as Array)[0] as Dictionary)
             ["completed"] as Dictionary);
         var unilateralSession = phase2UploadSession("assistance", true, start, end);
         var unilateralJob = UploadLogic.makeJob(unilateralSession) as Dictionary;
         var unilateralReply = phase2ApiWorkout("DayBx", unilateralJob["startTime"] as Long,
             "Row", false, true, "assist");
-        var unilateralStarted = UploadLogic.withStartedWorkout(unilateralJob, unilateralReply) as Dictionary;
+        var unilateralStarted = UploadMaps.withStartedWorkout(unilateralJob, unilateralReply) as Dictionary;
         var unilateralSet = ((((unilateralStarted["setsBody"] as Dictionary)["sets"] as Array)[0] as Dictionary)
             ["completed"] as Dictionary);
         var invalidTimedUnilateral = phase2ApiWorkout("DayBx", timedStart, "Row", true, true, "bad");
@@ -373,6 +386,7 @@ module Phase2Tests {
         var saved = WorkoutTests.fixtureQueueUpload(store, job);
         var controller = new SessionController(store);
         controller.handleApiResponse("upload_preview", "session-1", 200, renamed);
+        SyncStageTests.syncSettle(controller);
         var after = store.loadUpload("session-1") as Dictionary;
         var stuck = controller.hasStuckUpload();
         var code = controller.errorCode();
@@ -382,9 +396,9 @@ module Phase2Tests {
         var damagedController = new SessionController(damagedStore);
         var wasDamaged = damagedController.uploadQueueDamaged();
         var cleared = damagedController.clearUploadQueue();
-        return WorkoutTests.check(logger, UploadLogic.previewMaps(job, preview) &&
-                !UploadLogic.previewMaps(job, renamed) &&
-                UploadLogic.withStartedWorkout(job, preview) == null,
+        return WorkoutTests.check(logger, UploadMaps.previewMaps(job, preview) &&
+                !UploadMaps.previewMaps(job, renamed) &&
+                UploadMaps.withStartedWorkout(job, preview) == null,
                 "preview matching ignores the regenerated start time and set ids but keeps name rules") &&
             WorkoutTests.check(logger, saved && Model.sameString(after["state"], "start") &&
                 Model.sameString(after["lastError"], "program_changed") && stuck &&
@@ -444,7 +458,6 @@ module Phase2Tests {
         var firstNext = SessionLogic.supersetNext(session, a1);
         var afterA1 = SessionLogic.completeSet(session, a1, 0, actual, 1790752200) as Dictionary;
         var restAfterA1 = afterA1["rest"];
-        var editFromA2 = SessionLogic.lastEditEntryId(afterA1, a2);
         var upNext = SessionLogic.nextUp(afterA1, a1) as Dictionary;
         var afterA2 = SessionLogic.completeSet(afterA1, a2, 0, actual, 1790752260) as Dictionary;
         var restAfterA2 = afterA2["rest"] as Dictionary;
@@ -457,12 +470,12 @@ module Phase2Tests {
             Model.sameString(labelTwo, "Z2");
         var c2 = restAfterA1 == null && Model.sameString(restAfterA2["entryId"], a2) &&
             Model.sameString(wrapped, a1);
-        var c3 = Model.sameString(editFromA2, a1) && Model.sameString(upNext["entryId"], a2);
+        var c3 = Model.sameString(upNext["entryId"], a2);
         var c4 = Model.sameString(onlyA2, a2) && exerciseA1["superset"] != null;
         return WorkoutTests.check(logger, c1, "superset members alternate in routine order and are labelled Z1/Z2") &&
             WorkoutTests.check(logger, c2, "rest starts only when the round wraps back to the first member") &&
             WorkoutTests.check(logger, c3,
-                "edit-last targets the exercise where the set was logged; next-up follows the superset") &&
+                "next-up follows the superset") &&
             WorkoutTests.check(logger, c4, "a member closed early is skipped and the others continue");
     }
 
@@ -520,10 +533,8 @@ module Phase2Tests {
                 "pre-rest alert is due only in the last 10 s of a rest of at least 20 s") &&
             WorkoutTests.check(logger, stepped == 500 && (plain == null || plain == 250),
                 "a per-exercise-name weight step overrides the default increment") &&
-            WorkoutTests.check(logger, Model.sameString(UiFormat.repRange(rangedExercise, 0), "8–10") &&
-                rangedExercise["targetRepsMin"] == 8 && rangedExercise["targetRepsMax"] == 10 &&
-                UiFormat.repRange(rangedExercise, 1) == null,
-                "a rep range is shown only when the API gives both bounds") &&
+            WorkoutTests.check(logger, rangedExercise["targetRepsMin"] == 8 && rangedExercise["targetRepsMax"] == 10,
+                "a rep range is kept when the API gives both bounds") &&
             WorkoutTests.check(logger, statuses.size() == 8 && !statuses.hasKey("s0") &&
                 Model.sameString(statuses["s9"], "skipped"),
                 "upload status map keeps the newest eight outcomes");
@@ -592,5 +603,25 @@ module Phase2Tests {
         return WorkoutTests.check(logger, isWeight && fresh == 250, "a new kg routine defaults to a 2.5 kg step") &&
             WorkoutTests.check(logger, legacyStep == 250, "a cached routine with the old 1 kg default gets 2.5 kg") &&
             WorkoutTests.check(logger, overrideStep == 100, "a stored override is still read and applied");
+    }
+
+    // Watches have these ids stored (last weights, history): they must never change.
+    (:test)
+    function testExerciseIdsStayTheSame(logger as Test.Logger) as Boolean {
+        var known = [
+            ["benchPress", "barbell", "lift-benchpress-barbell-4824365"],
+            ["T-Bar Row (V2)", "", "lift-t-bar-row-v2-96514"],
+            ["überkopfdrücken", "ü", "lift-berkopfdr-cken-3759727"],
+            ["abcdefghijklmnopqrstuvwx yz", "Leverage Machine", "lift-abcdefghijklmnopqrstuvwx-608261"],
+            ["💪", "", "lift-exercise-3007192"],
+            ["", "", "lift-exercise-17"]
+        ] as Array;
+        var ok = true;
+        for (var i = 0; i < known.size(); i++) {
+            var row = known[i] as Array<String>;
+            var id = Catalog.liftExerciseId(row[0], row[1]);
+            ok = WorkoutTests.check(logger, row[2].equals(id), "id of '" + row[0] + "': " + id) && ok;
+        }
+        return ok;
     }
 }

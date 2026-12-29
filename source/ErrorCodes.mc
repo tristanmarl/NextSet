@@ -53,6 +53,9 @@ module Err {
     const NO_ACTIVE_WORKOUT = 53;
     const SYNC_LOW_MEMORY = 54;
     const WORKOUT_UPLOAD_RESPONSE_TOO_LARGE = 55;
+    const WEBHOOK_FAILED = 56;
+    const ROUTINE_SYNC_STOPPED_APP = 57;
+    const WORKOUT_UPLOAD_STOPPED_APP = 58;
 
     function message(code as Number) as String? {
         switch (code) {
@@ -154,6 +157,12 @@ module Err {
                 return "Not enough free memory to sync; retry later";
             case WORKOUT_UPLOAD_RESPONSE_TOO_LARGE:
                 return "Liftosaur reply too large for the watch; skip this upload";
+            case WEBHOOK_FAILED:
+                return "Garmin sync failed";
+            case ROUTINE_SYNC_STOPPED_APP:
+                return "The last routine sync stopped the app, so it no longer starts by itself. Choose Sync routines to try again.";
+            case WORKOUT_UPLOAD_STOPPED_APP:
+                return "The last upload stopped the app, so it no longer starts by itself. Choose Retry workout upload to try again, or Skip this upload.";
         }
         return null;
     }
@@ -178,7 +187,7 @@ module Err {
             case ROUTINE_NOT_FOUND:
                 return "Routine not found";
             case ROUTINE_SYNC_INVALID_RESPONSE:
-                return "Sync failed: Settings > Diagnostics";
+                return "Sync failed: see Diagnostics";
             case WORKOUT_CANNOT_START:
                 return "Workout cannot start";
             case COULD_NOT_RESERVE_WORKOUT_ID:
@@ -200,17 +209,17 @@ module Err {
             case HISTORY_NEEDS_NEWER_APP:
                 return "Update app to save history";
             case LIFTOSAUR_KEY_REQUIRED:
-                return "Set Liftosaur key in Settings";
+                return "No Liftosaur key";
             case LIFTOSAUR_UNAUTHORIZED:
                 return "Liftosaur key was rejected";
             case UPLOAD_QUEUE_FULL:
                 return "Upload queue full · retry later";
             case UPLOAD_QUEUE_DAMAGED:
-                return "Upload queue damaged · MENU to clear";
+                return "Queue damaged · MENU clear";
             case WORKOUT_UPLOAD_PROGRAM_ERROR:
                 return "Fix program in Liftosaur";
             case WORKOUT_UPLOAD_MAPPING:
-                return "Program changed · MENU skip/re-sync";
+                return "Program changed · MENU fix";
             case PHONE_NOT_CONNECTED:
                 return "Phone not connected";
             case NO_RESPONSE_WILL_RETRY:
@@ -218,7 +227,7 @@ module Err {
             case WORKOUT_UPLOAD_BLOCKED:
                 return "Finish open Liftosaur workout";
             case WORKOUT_UPLOAD_FAILED:
-                return "Workout upload pending · MENU to retry";
+                return "Upload pending · MENU retry";
             case ROUTINE_SYNC_REQUEST_FAILED:
                 return message(code);
             case ROUTINE_SYNC_INVALID_RESPONSE:
@@ -226,11 +235,17 @@ module Err {
             case ROUTINE_SYNC_SAVE_FAILED:
                 return message(code);
             case ROUTINE_SYNC_RESPONSE_TOO_LARGE:
-                return message(code);
+                return "Reply too large · retry later";
             case SYNC_LOW_MEMORY:
                 return "Low memory · retry sync";
             case WORKOUT_UPLOAD_RESPONSE_TOO_LARGE:
-                return "Reply too large · MENU skip upload";
+                return "Reply too large · MENU skip";
+            case WEBHOOK_FAILED:
+                return message(code);
+            case ROUTINE_SYNC_STOPPED_APP:
+                return "Sync crashed · MENU sync";
+            case WORKOUT_UPLOAD_STOPPED_APP:
+                return "Upload crashed · MENU retry";
         }
         return null;
     }

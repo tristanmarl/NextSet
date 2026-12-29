@@ -58,14 +58,10 @@ module EditorTests {
         var startSavesSingle = EditorLogic.startSaves(true, EditorLogic.MODE_EDIT);
         var startKeepsTwoLevel = !EditorLogic.startSaves(false, EditorLogic.MODE_EDIT) &&
             !EditorLogic.startSaves(false, EditorLogic.MODE_SELECT);
-        var backCancelsSingle = !EditorLogic.backSaves(true, EditorLogic.MODE_EDIT);
-        var backSavesTwoLevel = EditorLogic.backSaves(false, EditorLogic.MODE_SELECT) &&
-            !EditorLogic.backSaves(false, EditorLogic.MODE_EDIT);
         return WorkoutTests.check(logger, fieldsOk, "weight, assistance and timed have one field to change") &&
             WorkoutTests.check(logger, body == null, "bodyweight has no one-field editor") &&
             WorkoutTests.check(logger, opens, "the one-field editor opens in EDIT, the two-level one in SELECT") &&
-            WorkoutTests.check(logger, startSavesSingle && startKeepsTwoLevel, "START saves only in the one-field editor") &&
-            WorkoutTests.check(logger, backCancelsSingle && backSavesTwoLevel, "BACK never saves in the one-field editor");
+            WorkoutTests.check(logger, startSavesSingle && startKeepsTwoLevel, "START saves only in the one-field editor");
     }
 
     (:test)

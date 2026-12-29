@@ -7,6 +7,10 @@ import Toybox.WatchUi;
 class ExerciseView extends WatchUi.View {
     private var _entryId as String;
     private var _message as String? = null;
+    // START opened the weight editor instead of logging: its release goes to the editor, so the
+    // delegate is re-armed when this screen shows again (else the next START would be lost).
+    private var _askedLoad as Boolean = false;
+    private var _rearm as Boolean = false;
 
     public function initialize(entryId as String) {
         _entryId = entryId;
@@ -15,6 +19,19 @@ class ExerciseView extends WatchUi.View {
 
     public function entryId() as String {
         return _entryId;
+    }
+
+    public function onShow() as Void {
+        if (_askedLoad) {
+            _askedLoad = false;
+            _rearm = true;
+        }
+    }
+
+    public function takeRearm() as Boolean {
+        var rearm = _rearm;
+        _rearm = false;
+        return rearm;
     }
 
     public function showMessage(message as String) as Void {
@@ -270,30 +287,6 @@ class ExerciseView extends WatchUi.View {
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
     }
 
-    private function exerciseLine(session as Dictionary, exercise as Dictionary,
-                                  slotIndex as Number) as String {
-        if (!Model.sameString(exercise["loadType"], "timed")) {
-            return UiFormat.draftLine(exercise, slotIndex);
-        }
-        var run = session["timedRun"];
-        if (run instanceof Dictionary && Model.sameString(run["entryId"], _entryId) &&
-            run["slot"] == slotIndex) {
-            var elapsed = getApp().controller().timedElapsed(Time.now().value());
-            return "RUN  " + elapsed.toString() + "/" +
-                targetDurationSec(exercise, slotIndex).toString() + " sec";
-        }
-        var draft = (Model.slotAt(exercise, slotIndex) as Dictionary)["draft"] as Dictionary;
-        if (draft["measuredSec"] instanceof Number && draft["measuredSec"] > 0) {
-            return "PAUSED  " + draft["measuredSec"].toString() + "/" +
-                targetDurationSec(exercise, slotIndex).toString() + " sec";
-        }
-        if (draft["durationEdited"] == true) {
-            return "MANUAL  " + draft["durationSec"].toString() + "/" +
-                targetDurationSec(exercise, slotIndex).toString() + " sec";
-        }
-        return "TARGET  " + targetDurationSec(exercise, slotIndex).toString() + " sec";
-    }
-
     private function targetDurationSec(exercise as Dictionary, slotIndex as Number) as Number {
         if (slotIndex >= Model.WARMUP_BASE) {
             var warmup = Model.slotAt(exercise, slotIndex);
@@ -367,6 +360,14 @@ class ExerciseView extends WatchUi.View {
         if (slot < 0) {
             return false;
         }
+        if (SessionLogic.needsLoad(exercise as Dictionary, slot)) {
+            // Ask before logging; not the hold-UP path (changeLoad), which does nothing while a
+            // rest shows another superset member's set and would leave START dead.
+            _askedLoad = true;
+            getApp().markFocusHintSeen();
+            Navigator.askLoad(_entryId, slot);
+            return false;
+        }
         var now = Time.now().value();
         var controller = getApp().controller();
         var saved = false;
@@ -401,31 +402,6 @@ class ExerciseView extends WatchUi.View {
             WatchUi.requestUpdate();
         }
         return saved;
-    }
-
-    public function logPausedTimed() as Void {
-        var session = getApp().controller().session();
-        if (session == null) {
-            return;
-        }
-        var exercise = UiFormat.exercise(session as Dictionary, _entryId);
-        if (exercise == null) {
-            return;
-        }
-        var slot = SessionLogic.activeSlot(exercise as Dictionary);
-        if (slot < 0) {
-            return;
-        }
-        var draft = (Model.slotAt(exercise as Dictionary, slot) as Dictionary)["draft"] as Dictionary;
-        if (!(draft["measuredSec"] instanceof Number) || draft["measuredSec"] <= 0) {
-            return;
-        }
-        if (getApp().controller().completeTimed(_entryId, slot, Time.now().value())) {
-            afterSetSaved(slot);
-        } else {
-            _message = "Set not saved";
-            WatchUi.requestUpdate();
-        }
     }
 
     // After a logged set: the usual feedback and navigation, then any values the program asks
@@ -501,6 +477,9 @@ class ExerciseDelegate extends KeyDelegate {
     public function onStartKey() as Boolean {
         if (Navigator.staleWorkoutView()) {
             return true;
+        }
+        if (_view.takeRearm()) {
+            _armed = true;
         }
         var now = System.getTimer();
         var lastSavedAt = getApp().lastSetSavedAt;

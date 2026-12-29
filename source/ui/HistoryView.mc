@@ -8,6 +8,8 @@ class HistoryView extends WatchUi.View {
     private var _sessions as Array;
     private var _selected as Number = 0;
     private var _detail as Boolean = false;
+    // The opened workout (the list holds only what it shows).
+    private var _record as Dictionary? = null;
     private var _detailLines as Array = [];
     private var _detailOffset as Number = 0;
     private var _detailVisible as Number = 5;
@@ -45,7 +47,7 @@ class HistoryView extends WatchUi.View {
         // "cancelled" or "partial" only when it applies, sets done big, and the status row.
         var record = _sessions[_selected] as Dictionary;
         var h = height;
-        var unavailable = record["unavailable"] == true || !(record["exercises"] instanceof Array);
+        var unavailable = record["unavailable"] == true;
         UiFormat.drawTitle(dc, unavailable ? "Workout unavailable" :
             shortText(record["templateName"], 30, "Workout"), h * 25 / 100);
         if (unavailable) {
@@ -53,13 +55,12 @@ class HistoryView extends WatchUi.View {
             Icons.browseMarkers(dc);
             return;
         }
-        var totals = SessionLogic.totals(record);
-        var label = statusLabel(record, totals);
+        var label = statusLabel(record);
         var row = shortDate(record) + (label == null ? "" : " · " + label);
         dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_BLACK);
         dc.drawText(width / 2, h * 39 / 100, Graphics.FONT_SMALL, row,
             Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        UiFormat.drawBig(dc, [[totals["done"].toString() + "/" + totals["planned"].toString(), "num"],
+        UiFormat.drawBig(dc, [[record["done"].toString() + "/" + record["planned"].toString(), "num"],
             ["sets", "unit"]], h * 57 / 100, -1, Graphics.COLOR_WHITE);
         drawStatus(dc, record, h * 79 / 100, caption);
         Icons.startMarker(dc, "play");
@@ -74,7 +75,9 @@ class HistoryView extends WatchUi.View {
                                 font as Graphics.FontType) as Void {
         var fit = record["fitState"];
         var problem = null;
-        if (!Model.sameString(fit, "saved") && !Model.sameString(fit, "segment_saved") &&
+        // "off": no Garmin activity was wanted, which is no problem.
+        var recorded = !Model.sameString(fit, "off");
+        if (recorded && !Model.sameString(fit, "saved") && !Model.sameString(fit, "segment_saved") &&
             !Model.sameString(record["status"], "aborted")) {
             problem = fitStatusLabel(record);
         }
@@ -90,7 +93,7 @@ class HistoryView extends WatchUi.View {
             return;
         }
         var s = Icons.unit(dc);
-        var parts = Model.sameString(record["status"], "aborted") ? [] : ["Garmin"];
+        var parts = Model.sameString(record["status"], "aborted") || !recorded ? [] : ["Garmin"];
         if (Model.sameString(state, Liftosaur.STATE_DONE) || Model.sameString(state, Liftosaur.STATUS_PENDING)) {
             parts.add("Liftosaur");
         }
@@ -123,9 +126,9 @@ class HistoryView extends WatchUi.View {
     private function drawDetail(dc as Dc) as Void {
         var height = dc.getHeight();
         var caption = UiFormat.captionFont();
-        var record = _sessions[_selected] as Dictionary;
+        var record = _record as Dictionary;
         var y = height * 20 / 100;
-        var footerY = height - 28;
+        var footerY = height * 82 / 100;
         var rowHeight = dc.getFontHeight(caption) + 4;
         var chars = fitChars(dc, caption, y, footerY - rowHeight);
         if (chars != _detailChars) {
@@ -173,12 +176,12 @@ class HistoryView extends WatchUi.View {
     }
 
     // "cancelled" or "partial", null for a full workout (no word when all is well).
-    private function statusLabel(record as Dictionary, totals as Dictionary) as String? {
+    private function statusLabel(record as Dictionary) as String? {
         if (Model.sameString(record["status"], "aborted")) {
             return "cancelled";
         }
         if (Model.sameString(record["completionKind"], "full") ||
-            (totals["planned"] > 0 && totals["done"] == totals["planned"])) {
+            (record["planned"] > 0 && record["done"] == record["planned"])) {
             return null;
         }
         return "partial";
@@ -198,7 +201,9 @@ class HistoryView extends WatchUi.View {
             lines.add(when);
         }
         lines.add(totals["done"].toString() + "/" + totals["planned"].toString() + " sets");
-        if (!Model.sameString(record["fitState"], "saved") && !Model.sameString(record["status"], "aborted")) {
+        if (!Model.sameString(record["fitState"], "saved") &&
+            !Model.sameString(record["fitState"], "off") &&
+            !Model.sameString(record["status"], "aborted")) {
             lines.add(fitStatusLabel(record));
         }
         if (record["fitSegments"] instanceof Number && record["fitSegments"] > 1) {
@@ -355,8 +360,12 @@ class HistoryView extends WatchUi.View {
         }
         if (_detail) {
             _detail = false;
+            _record = null;
             _detailOffset = 0;
         } else {
+            var item = _sessions[_selected] as Dictionary;
+            var record = getApp().controller().historyRecord(item);
+            _record = record == null ? {"unavailable" => true} : record;
             _detailChars = 0;
             _detail = true;
             _detailOffset = 0;
@@ -367,6 +376,7 @@ class HistoryView extends WatchUi.View {
     public function back() as Void {
         if (_detail) {
             _detail = false;
+            _record = null;
             _detailOffset = 0;
             WatchUi.requestUpdate();
         } else {

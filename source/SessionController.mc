@@ -12,13 +12,25 @@ class SessionController {
     private var _recorder as StrengthRecorder;
     private var _session as Dictionary? = null;
     private var _errorCode as Number = Err.NONE;
-    private var _stored as Boolean = false;
     private var _recoveryBlocked as Boolean = false;
     private var _activeUnsupported as Boolean = false;
     private var _activeCorrupt as Boolean = false;
     private var _fitSavedInMemory as Boolean = false;
-    private var _pendingStartConfig as Dictionary? = null;
+    // START in steps: the loaded routine and the last-weights cache (prepare), the session
+    // (reserve), its first save (commit).
+    private var _pendingStartRoutine as Dictionary? = null;
+    private var _pendingStartSequence as Number = 0;
+    private var _pendingStartNow as Number = 0;
     private var _pendingStartSession as Dictionary? = null;
+    // The last-weights cache being read for START or finalization, and the next history record
+    // to merge into it when it has to be rebuilt (-1: nothing to rebuild).
+    private var _lastCache as Dictionary? = null;
+    private var _lastCacheWritable as Boolean = true;
+    private var _lastCacheRead as Boolean = false;
+    private var _rebuildAt as Number = -1;
+    // The upload job of the workout being finalized (null: nothing to upload), once made.
+    private var _job as Dictionary? = null;
+    private var _jobMade as Boolean = false;
     private var _startSequenceReserved as Boolean = false;
     private var _historySaved as Boolean = false;
     private var _cacheSaved as Boolean = false;
@@ -75,22 +87,14 @@ class SessionController {
             }
             return;
         }
-        var job = _store.loadUpload(ids[0] as String);
-        if (_store.hasUnsupportedRecord() || _store.hasCorruptRecord() || job == null) {
-            _errorCode = Err.UPLOAD_QUEUE_DAMAGED;
-            return;
-        }
-        var error = job["lastError"];
-        if (Model.sameString(error, Liftosaur.ERR_PROGRAM_ERROR)) {
-            _errorCode = Err.WORKOUT_UPLOAD_PROGRAM_ERROR;
-        } else if (Model.sameString(error, Liftosaur.ERR_PROGRAM_CHANGED)) {
-            _errorCode = Err.WORKOUT_UPLOAD_MAPPING;
-        } else if (Model.sameString(job["state"], Liftosaur.STATE_BLOCKED)) {
-            _errorCode = Err.WORKOUT_UPLOAD_BLOCKED;
-        } else if (Model.sameString(error, "http-401") || Model.sameString(error, "http-403")) {
-            _errorCode = Err.LIFTOSAUR_UNAUTHORIZED;
-        } else if (error != null) {
-            _errorCode = Err.WORKOUT_UPLOAD_FAILED;
+        for (var i = 0; i < ids.size() && _errorCode == Err.NONE; i++) {
+            // Only state and error are shown; the upload loads (and validates) the job itself.
+            var job = _store.peekUpload(ids[i] as String);
+            if (_store.hasUnsupportedRecord() || _store.hasCorruptRecord() || job == null) {
+                _errorCode = Err.UPLOAD_QUEUE_DAMAGED;
+                return;
+            }
+            _errorCode = LiftosaurLogic.uploadErrorCode(job as Dictionary);
         }
     }
 
@@ -111,7 +115,13 @@ class SessionController {
             !_activeUnsupported && !_activeCorrupt;
     }
 
+    // The stored config: settings, counters and the ordered routine ids. Routines are not part of
+    // it: each is large and is loaded alone when it is used (routine()).
     private var _config as Dictionary? = null;
+    // What the lists show of the routines (Store.peekRoutine) and the next one's id; null until
+    // read.
+    private var _days as Array? = null;
+    private var _nextDayId as String? = null;
 
     private function defaultConfig() as Dictionary {
         var settings = {
@@ -123,7 +133,7 @@ class SessionController {
             "nextSessionSeq" => 1,
             "settings" => settings,
             "incrementOverrides" => {},
-            "routines" => [],
+            "routineIds" => [],
             "routineSyncSeq" => 0,
             "programId" => null,
             "programName" => null,
@@ -132,25 +142,79 @@ class SessionController {
     }
 
     // Cached, validated config. Returns a shallow copy: callers may replace top-level
-    // keys but must copy nested values (routines, settings, overrides) before mutating.
+    // keys but must copy nested values (settings, overrides, ids) before mutating.
     private function readConfig() as Dictionary? {
         if (_config == null) {
-            _config = loadConfig(false);
+            _config = loadConfig();
+            if (_config == null) {
+                _days = null;
+            }
         }
         return _config == null ? null : SessionLogic.copyDictionary(_config as Dictionary);
     }
 
-    // lite: the routines are not loaded; "routines" is empty and "oldIds" lists the stored ids
-    // (the sync pivot only needs the ids, not 20 KB per routine).
-    private function loadConfig(lite as Boolean) as Dictionary? {
+    // The synced days for Home and the routine menus. A missing or damaged routine is left out
+    // and reported as damaged settings, so one bad record cannot block the others.
+    public function routineDays() as Array {
+        if (_days == null) {
+            var config = readConfig();
+            if (config != null) {
+                var ids = config["routineIds"] as Array;
+                var days = [];
+                for (var i = 0; i < ids.size(); i++) {
+                    var day = _store.peekRoutine(ids[i] as String);
+                    if (day == null) {
+                        _errorCode = Err.SAVED_SETTINGS_ARE_DAMAGED;
+                    } else {
+                        days.add(day);
+                    }
+                }
+                _days = days;
+                _nextDayId = config["nextRoutineId"] as String?;
+            }
+        }
+        return _days == null ? [] : _days as Array;
+    }
+
+    // One synced routine, loaded and validated; null when it is not one of the days.
+    public function routine(id as String) as Dictionary? {
+        var days = routineDays();
+        for (var i = 0; i < days.size(); i++) {
+            if (Model.sameString((days[i] as Dictionary)["id"], id)) {
+                return loadRoutine(id);
+            }
+        }
+        return null;
+    }
+
+    // A routine that does not load any more leaves the day list.
+    private function loadRoutine(id as String) as Dictionary? {
+        var routine = _store.loadPair("routine." + id);
+        if (routine != null && Model.sameString(routine["id"], id)) {
+            return routine;
+        }
+        _errorCode = Err.SAVED_SETTINGS_ARE_DAMAGED;
+        if (_days != null) {
+            var kept = [];
+            for (var i = 0; i < (_days as Array).size(); i++) {
+                var day = (_days as Array)[i] as Dictionary;
+                if (!Model.sameString(day["id"], id)) {
+                    kept.add(day);
+                }
+            }
+            _days = kept;
+        }
+        return null;
+    }
+
+    private function loadConfig() as Dictionary? {
         var stored = _store.loadPair("config");
         if (_store.hasUnsupportedRecord() || (_store.hasCorruptRecord() && stored == null)) {
             _errorCode = Err.SAVED_SETTINGS_ARE_DAMAGED;
             return null;
         }
         if (stored == null) {
-            // Nothing stored yet: seed routines are written together with the config on the first save.
-            _stored = false;
+            // Nothing stored yet.
             return defaultConfig();
         }
         var config = SessionLogic.copyDictionary(stored as Dictionary);
@@ -163,19 +227,12 @@ class SessionController {
             // session counter so new session ids stay unique.
             var fresh = defaultConfig();
             fresh["nextSessionSeq"] = config["nextSessionSeq"];
-            _stored = false;
             return fresh;
         }
         if (!(config["routineIds"] instanceof Array)) {
             _errorCode = Err.SAVED_SETTINGS_ARE_DAMAGED;
             return null;
         }
-        var routines = lite ? [] : loadRoutines(config["routineIds"] as Array);
-        if (lite) {
-            config["oldIds"] = config["routineIds"];
-        }
-        config.remove("routineIds");
-        config["routines"] = routines;
         if (!(config["settings"] instanceof Dictionary)) {
             config["settings"] = {"defaultRestSec" => 90, "vibrationEnabled" => true};
         } else {
@@ -191,37 +248,11 @@ class SessionController {
         if (!(config["incrementOverrides"] instanceof Dictionary)) {
             config["incrementOverrides"] = {};
         }
-        if (!(config["routines"] instanceof Array) ||
-            !(config["routineSyncSeq"] instanceof Number) ||
-            config["routineSyncSeq"] < 0) {
+        if (!(config["routineSyncSeq"] instanceof Number) || config["routineSyncSeq"] < 0) {
             _errorCode = Err.SAVED_SETTINGS_ARE_DAMAGED;
             return null;
         }
-        _stored = true;
         return config;
-    }
-
-    // Routines listed by the config, each from its own pair. A missing or corrupt routine is
-    // dropped and reported as damaged settings, so one bad record cannot block the others.
-    private function loadRoutines(ids as Array) as Array {
-        var routines = [];
-        for (var i = 0; i < ids.size(); i++) {
-            var routine = _store.loadPair("routine." + (ids[i] as String));
-            if (routine == null || !Model.sameString(routine["id"], ids[i])) {
-                _errorCode = Err.SAVED_SETTINGS_ARE_DAMAGED;
-                continue;
-            }
-            routines.add(routine);
-        }
-        return routines;
-    }
-
-    private function routineIdsOf(routines as Array) as Array {
-        var ids = [];
-        for (var i = 0; i < routines.size(); i++) {
-            ids.add((routines[i] as Dictionary)["id"]);
-        }
-        return ids;
     }
 
     private function containsId(ids as Array, id as String) as Boolean {
@@ -233,109 +264,73 @@ class SessionController {
         return false;
     }
 
-    // The stored config: everything except the routines, plus their ordered ids.
-    private function configOnly(config as Dictionary, ids as Array) as Dictionary {
-        var result = SessionLogic.copyDictionary(config);
-        result.remove("routines");
-        result["routineIds"] = ids;
-        result["schemaVersion"] = 4;
-        return result;
-    }
-
-    // Every routine, then the config; used for the first save of a default config.
-    private function writeAll(config as Dictionary) as Boolean {
-        var routines = config["routines"] as Array;
-        for (var i = 0; i < routines.size(); i++) {
-            var routine = routines[i] as Dictionary;
-            if (!_store.commitPair("routine." + (routine["id"] as String), routine)) {
-                return false;
-            }
-        }
-        if (!_store.commitPair("config", configOnly(config, routineIdsOf(routines)))) {
-            return false;
-        }
-        _stored = true;
-        return true;
-    }
-
-    // Config settings/session sequence are independent of routine domains. Routine changes use
-    // the journaled atomic sync path below.
-    private function writeParts(next as Dictionary, routineId as String?, writeConfig as Boolean) as Boolean {
-        if (!_stored && !writeAll(next)) {
+    // Routine changes use the journaled atomic sync path below; this writes the rest of the
+    // config (settings, session sequence) with the ids unchanged.
+    private function writeConfig(next as Dictionary) as Boolean {
+        var stored = SessionLogic.copyDictionary(next);
+        stored["schemaVersion"] = 4;
+        if (!_store.commitPair("config", stored)) {
             _config = null;
-            return false;
-        }
-        if (_stored && writeConfig &&
-            !_store.commitPair("config", configOnly(next, routineIdsOf(next["routines"] as Array)))) {
-            _config = null;
+            _days = null;
             return false;
         }
         _config = SessionLogic.copyDictionary(next);
         return true;
     }
 
-    // Config-only save: settings, sequence numbers and overrides.
-    private function saveConfig(config as Dictionary) as Boolean {
-        return saveParts(config, null, true);
-    }
-
-    // routineId names the one routine that changed (or was created or deleted);
-    // writeConfig is true when the config itself changed too.
-    private function saveParts(config as Dictionary, routineId as String?, writeConfig as Boolean) as Boolean {
-        if (!configurationEditable()) {
-            return false;
-        }
-        if (!writeParts(config, routineId, writeConfig)) {
-            _errorCode = Err.SETTINGS_SAVE_FAILED;
-            return false;
-        }
-        _errorCode = Err.NONE;
-        return true;
-    }
-
     public function defaultRestSec() as Number {
-        var config = readConfig();
-        if (config == null) {
-            return 90;
-        }
-        var settings = (config as Dictionary)["settings"] as Dictionary;
-        return settings["defaultRestSec"] as Number;
+        return Prefs.defaultRestSec();
     }
 
     public function vibrationEnabled() as Boolean {
-        var config = readConfig();
-        if (config == null) {
-            return true;
-        }
-        var settings = (config as Dictionary)["settings"] as Dictionary;
-        return settings["vibrationEnabled"] as Boolean;
+        return Prefs.vibration();
     }
 
     public function setVibrationEnabled(enabled as Boolean) as Boolean {
-        var config = readConfig();
-        if (config == null || !configurationEditable()) {
-            return false;
+        return configurationEditable() && Prefs.setVibration(enabled);
+    }
+
+    // The config as Catalog.createSession reads it: with the settings of today. Never stored.
+    private function withPrefs(config as Dictionary) as Dictionary {
+        var result = SessionLogic.copyDictionary(config);
+        result["settings"] = {"defaultRestSec" => Prefs.defaultRestSec(),
+            "stepKg100" => Prefs.stepKg100(), "stepLb100" => Prefs.stepLb100()};
+        return result;
+    }
+
+    // Once after the update: rest and vibration set on the watch move to the phone settings.
+    // config.settings stays stored as it is and is not read afterwards.
+    public function migratePrefs() as Void {
+        try {
+            if (_store.readKey("prefs.migrated") == true) {
+                return;
+            }
+            var config = readConfig();
+            if (config == null) {
+                return;
+            }
+            var settings = (config as Dictionary)["settings"] as Dictionary;
+            var rest = settings["defaultRestSec"] as Number;
+            if (rest != 90 && Prefs.defaultRestSec() == 90 && !Prefs.setDefaultRestSec(rest)) {
+                return;
+            }
+            if (settings["vibrationEnabled"] == false && Prefs.vibration() &&
+                !Prefs.setVibration(false)) {
+                return;
+            }
+            _store.writeKey("prefs.migrated", true);
+        } catch (error) {
         }
-        var next = config as Dictionary;
-        var settings = SessionLogic.copyDictionary(next["settings"] as Dictionary);
-        settings["vibrationEnabled"] = enabled;
-        next["settings"] = settings;
-        return saveConfig(next);
     }
 
-    public function routineTemplates() as Array {
-        var config = readConfig();
-        return config == null ? [] : Catalog.routineTemplates(config as Dictionary);
-    }
-
-    public function programExercises() as Array {
-        var config = readConfig();
-        return config == null ? [] : Catalog.allRoutineExercises(config as Dictionary);
+    // The phone changed the settings (Prefs is already reloaded).
+    public function settingsChanged() as Void {
+        _sync.settingsChanged();
     }
 
     public function nextRoutineId() as String? {
-        var config = readConfig();
-        return config == null ? null : (config as Dictionary)["nextRoutineId"] as String?;
+        routineDays();
+        return _days == null ? null : _nextDayId;
     }
 
     public function numericConfigValue(kind as String, parentId as String,
@@ -352,15 +347,7 @@ class SessionController {
             !Model.inRange(value, 0, Model.MAX_REST_SEC, false)) {
             return false;
         }
-        var config = readConfig();
-        if (config == null) {
-            return false;
-        }
-        var next = config as Dictionary;
-        var settings = SessionLogic.copyDictionary(next["settings"] as Dictionary);
-        settings["defaultRestSec"] = value;
-        next["settings"] = settings;
-        return saveConfig(next);
+        return Prefs.setDefaultRestSec(value);
     }
 
     public function toggleVibration() as Boolean {
@@ -381,7 +368,9 @@ class SessionController {
         var state = id instanceof String ? uploadStatuses()[id] : null;
         var uploading = _sync.activityLabel() != null;
         return LiftosaurLogic.summaryUpload(state instanceof String ? state as String : null, uploading,
-            _errorCode >= Err.LIFTOSAUR_KEY_REQUIRED ? Err.shortMessage(_errorCode) : null);
+            _errorCode >= Err.LIFTOSAUR_KEY_REQUIRED && _errorCode != Err.WEBHOOK_FAILED &&
+                _errorCode != Err.ROUTINE_SYNC_STOPPED_APP ?
+                Err.shortMessage(_errorCode) : null);
     }
 
     // True when the summary should offer "Sync to Liftosaur" for the current workout.
@@ -393,6 +382,23 @@ class SessionController {
         var state = id instanceof String ? uploadStatuses()[id] : null;
         return LiftosaurLogic.syncActionable(state instanceof String ? state as String : null,
             _sync.activityLabel() != null, _sync.hasKey());
+    }
+
+    // For tests: whether a Garmin recording exists.
+    public function hasRecording() as Boolean {
+        return _recorder.hasSession();
+    }
+
+    public function testWebhook() as String? {
+        return _sync.testWebhook();
+    }
+
+    public function restoreWebhookNotice() as Void {
+        _sync.restoreWebhookNotice();
+    }
+
+    public function webhookFailedNotice() as String {
+        return _sync.webhookFailedNotice();
     }
 
     public function uploading() as Boolean {
@@ -423,12 +429,47 @@ class SessionController {
         _sync.retryUploads();
     }
 
+    public function resumeUploads() as Void {
+        _sync.resumeUploads();
+    }
+
+    // At launch, with what Breadcrumb.hold says about the last run.
+    public function holdAfterCrash(hold as Number) as Void {
+        if (hold == Breadcrumb.HOLD_FINALIZE) {
+            // The last-weights step is optional and the only one that grows with use: skip it.
+            if (hasPendingFinalization()) {
+                _cacheSaved = true;
+            }
+            return;
+        }
+        _sync.holdAfterCrash(hold);
+    }
+
+    public function launchRefresh(now as Number) as Void {
+        _sync.launchRefresh(now);
+    }
+
+    // For tests: the fake transport and the request number live there.
+    public function liftosaurSync() as LiftosaurSync {
+        return _sync;
+    }
+
+    // A workout is being started, is running or is being saved: routine sync waits.
+    public function workoutBusy() as Boolean {
+        return _pendingStartRoutine != null || _pendingStartSession != null || hasActiveSession() ||
+            hasPendingFinalization();
+    }
+
     public function pendingUploadCount() as Number {
         return _sync.pendingUploadCount();
     }
 
     public function hasStuckUpload() as Boolean {
         return _sync.hasStuckUpload();
+    }
+
+    public function stuckUploadName() as String? {
+        return _sync.stuckUploadName();
     }
 
     public function uploadQueueDamaged() as Boolean {
@@ -465,16 +506,8 @@ class SessionController {
         _sync.handleApiResponse(purpose, uploadId, responseCode, data);
     }
 
-    // The routines of the config stay in memory (about 20 KB per synced day); a sync reply needs
-    // that room, so the cache is dropped and reloads lazily on the next read (never mid-workout).
-    public function releaseConfigCache() as Void {
-        if (!hasActiveSession() && !hasPendingFinalization()) {
-            _config = null;
-        }
-    }
-
-    // Staged commits of the last sync reply still to run (0-2) and a way to run one without the
-    // 150 ms timer (tests).
+    // Staged steps of the last reply still to run and a way to run one without the 150 ms timer
+    // (tests).
     public function pendingSyncSteps() as Number {
         return _sync.pendingSteps();
     }
@@ -499,7 +532,7 @@ class SessionController {
             _errorCode = Err.ROUTINE_SYNC_SAVE_FAILED;
             return -1;
         }
-        var currentIds = routineIdsOf((config as Dictionary)["routines"] as Array);
+        var currentIds = config["routineIds"] as Array;
         var fallbackIds = olderConfig != null && olderConfig["routineIds"] instanceof Array ?
             olderConfig["routineIds"] as Array : [];
         reclaimPriorRoutineDomains(journal["sequence"] as Number, currentIds, fallbackIds);
@@ -509,9 +542,10 @@ class SessionController {
     // Ids of the stored routines (empty when the config is unreadable).
     public function routineIds() as Array {
         var config = readConfig();
-        return config == null ? [] : routineIdsOf((config as Dictionary)["routines"] as Array);
+        return config == null ? [] : config["routineIds"] as Array;
     }
 
+    // The sync reads the sequence number.
     public function syncConfig() as Dictionary? {
         return readConfig();
     }
@@ -522,37 +556,23 @@ class SessionController {
 
     public function applyRoutineSync(journal as Dictionary) as Boolean {
         var ids = journal["routineIds"] as Array;
-        var config = null;
-        var oldIds = [];
-        if (_config != null) {
-            config = SessionLogic.copyDictionary(_config as Dictionary);
-            oldIds = routineIdsOf((config as Dictionary)["routines"] as Array);
-        } else {
-            config = loadConfig(true);
-            if (config != null && (config as Dictionary)["oldIds"] instanceof Array) {
-                oldIds = (config as Dictionary)["oldIds"] as Array;
-            }
-        }
+        var config = readConfig();
         if (config == null) {
             _errorCode = Err.SAVED_SETTINGS_ARE_DAMAGED;
             return false;
         }
-        // The superseded routines are released first and the new ones are checked one at a time
-        // (only id, week and day are kept), so the pivot never holds a whole set; the config reloads
-        // lazily on the next read. A failed pivot reloads it the same way.
-        (config as Dictionary).remove("routines");
-        (config as Dictionary).remove("oldIds");
+        var oldIds = config["routineIds"] as Array;
+        // The config reloads lazily on the next read; a failed pivot reloads it the same way.
         _config = null;
+        // Each routine was validated when the sync committed it: only its head is read here.
         var nextRoutines = [];
         for (var i = 0; i < ids.size(); i++) {
-            var routine = _store.loadPair("routine." + (ids[i] as String));
-            if (routine == null || _store.hasUnsupportedRecord() || _store.hasCorruptRecord() ||
-                !Model.sameString(routine["id"], ids[i])) {
+            var day = _store.peekRoutine(ids[i] as String);
+            if (day == null || _store.hasUnsupportedRecord() || _store.hasCorruptRecord()) {
                 _errorCode = Err.ROUTINE_SYNC_SAVE_FAILED;
                 return false;
             }
-            nextRoutines.add({"id" => routine["id"], "week" => routine["week"],
-                "dayInWeek" => routine["dayInWeek"]});
+            nextRoutines.add(day);
         }
         var nextId = Catalog.nextRoutineId(nextRoutines,
             journal["nextWeek"] as Number, journal["nextDay"] as Number);
@@ -572,13 +592,17 @@ class SessionController {
         next["programId"] = journal["programId"];
         next["programName"] = journal["programName"];
         next["nextRoutineId"] = nextId;
-        if (!_store.commitPair("config", configOnly(next, ids))) {
+        next["routineIds"] = ids;
+        next["schemaVersion"] = 4;
+        if (!_store.commitPair("config", next)) {
             _errorCode = Err.ROUTINE_SYNC_SAVE_FAILED;
             _config = null;
+            _days = null;
             return false;
         }
-        _stored = true;
         _config = null;
+        _days = nextRoutines;
+        _nextDayId = nextId;
         // Keep domains used by both readable config generations. Older fallback domains are now
         // unreferenced and can be reclaimed after the new pivot is durable.
         for (var i = 0; i < fallbackIds.size(); i++) {
@@ -605,12 +629,13 @@ class SessionController {
         }
     }
 
+    // What the History list shows of each stored workout (Store.peekHistory), newest first.
     public function historySessions() as Array {
         var items = [];
         for (var i = 0; i < 4; i++) {
-            var record = _store.loadPair("history" + i.toString());
-            if (record != null) {
-                items.add(record);
+            var item = _store.peekHistory("history" + i.toString());
+            if (item != null) {
+                items.add(item);
             } else if (_store.hasCorruptRecord() || _store.hasUnsupportedRecord()) {
                 items.add({
                     "unavailable" => true,
@@ -634,6 +659,16 @@ class SessionController {
             }
         }
         return items;
+    }
+
+    // The one workout of a list item, loaded and validated; null when it cannot be used.
+    public function historyRecord(item as Dictionary) as Dictionary? {
+        var domain = item["domain"];
+        if (!(domain instanceof String)) {
+            return null;
+        }
+        var record = _store.loadPair(domain as String);
+        return record != null && Model.sameString(record["id"], item["id"]) ? record : null;
     }
 
     public function hasActiveSession() as Boolean {
@@ -680,6 +715,10 @@ class SessionController {
         }
         if (!persistPendingRecorderState()) {
             return false;
+        }
+        // The workout was started without a Garmin activity; the setting is not asked again.
+        if (Model.sameString((_session as Dictionary)["fitState"], "off")) {
+            return true;
         }
         if (_recorder.isRecording()) {
             return true;
@@ -969,31 +1008,6 @@ class SessionController {
         return canVibrate;
     }
 
-    public function restAction(action as String, now as Number) as Boolean {
-        if (!isWorkoutRunning() || !(_session["rest"] instanceof Dictionary)) {
-            return false;
-        }
-        var current = _session["rest"] as Dictionary;
-        if (!Model.sameString(current["state"], "running")) {
-            return false;
-        }
-        var next = null;
-        if (Model.sameString(action, "skip")) {
-            next = RestClock.skip(current);
-        } else if (Model.sameString(action, "add")) {
-            next = RestClock.adjust(current, now, 30);
-        } else if (Model.sameString(action, "remove")) {
-            next = RestClock.adjust(current, now, -30);
-        }
-        if (next == null) {
-            return false;
-        }
-        var candidate = SessionLogic.copyDictionary(_session as Dictionary);
-        candidate["rest"] = next;
-        candidate["restGeneration"] = next["id"];
-        return commit(candidate as Dictionary);
-    }
-
     // Saves the recording with the FIT session summary of the current session.
     private function saveRecording() as Boolean {
         return _recorder.save(_session == null ? null : SessionLogic.fitSummary(_session as Dictionary));
@@ -1030,7 +1044,9 @@ class SessionController {
             _errorCode = Err.SAVE_FAILED_RETRY_BEFORE_CONTINUING;
             return false;
         }
+        // Saved with this commit: the draft timer has nothing left to do (and timers are few).
         _draftDirty = false;
+        _draftTimer.stop();
         _session = candidate;
         _errorCode = Err.NONE;
         return true;
@@ -1060,7 +1076,9 @@ class SessionController {
             candidate = pausedTimed as Dictionary;
         }
         var recovered = WorkoutClock.recover(candidate, now);
-        if (!_store.commitPair("active", recovered)) {
+        // The record was validated by the load just before; only clock and timed-run fields
+        // changed, so it is not walked again in this callback.
+        if (!_store.commitPairChecked("active", recovered)) {
             _errorCode = Err.RECOVERY_SAVE_FAILED;
             _recoveryBlocked = true;
             return;
@@ -1098,19 +1116,39 @@ class SessionController {
         return empty >= 0 ? empty : oldest;
     }
 
-    private function readLastCache() as Dictionary? {
+    // Reads the last-weights cache into _lastCache. A missing one is rebuilt from the histories,
+    // one record per rebuildStep (each takes a full validation).
+    private function readLastCache() as Void {
         var cache = _store.loadPair("last");
-        if (_store.hasUnsupportedRecord() || cache != null) {
-            return cache;
+        _lastCacheWritable = !_store.hasUnsupportedRecord();
+        _lastCacheRead = true;
+        if (cache != null || !_lastCacheWritable) {
+            _lastCache = cache;
+            _rebuildAt = -1;
+        } else {
+            _lastCache = {};
+            _rebuildAt = 0;
         }
-        var rebuilt = {};
-        for (var i = 0; i < 4; i++) {
-            var ended = _store.loadPair("history" + i.toString());
-            if (ended != null && Model.sameString(ended["status"], "completed")) {
-                rebuilt = LastPerformance.merge(rebuilt, ended);
+    }
+
+    // Merges the next stored history into a cache being rebuilt.
+    private function rebuildStep() as Void {
+        while (_rebuildAt >= 0) {
+            var ended = _store.loadPair("history" + _rebuildAt.toString());
+            _rebuildAt = _rebuildAt < 3 ? _rebuildAt + 1 : -1;
+            if (ended != null) {
+                if (Model.sameString(ended["status"], "completed")) {
+                    _lastCache = LastPerformance.merge(_lastCache, ended);
+                }
+                return;
             }
         }
-        return rebuilt;
+    }
+
+    private function dropLastCache() as Void {
+        _lastCache = null;
+        _lastCacheRead = false;
+        _rebuildAt = -1;
     }
 
     public function advanceFinalization() as Boolean {
@@ -1195,10 +1233,22 @@ class SessionController {
         }
 
         if (Model.sameString(outcome, "completed") && !_cacheSaved) {
-            var cache = readLastCache();
-            if (!_store.hasUnsupportedRecord()) {
+            // Reading the cache and writing the merged one are a callback each.
+            if (!_lastCacheRead) {
+                readLastCache();
+                return false;
+            } else if (_rebuildAt >= 0) {
+                rebuildStep();
+                return false;
+            }
+            var cache = _lastCache;
+            var writable = _lastCacheWritable;
+            dropLastCache();
+            if (writable) {
                 var nextCache = LastPerformance.merge(cache, SessionLogic.archivedSession(ended));
-                if (!_store.commitPair("last", nextCache)) {
+                // Valid by construction: the sanitized cache plus the checked sets of a
+                // validated session.
+                if (!_store.commitPairChecked("last", nextCache)) {
                     _errorCode = Err.PREVIOUS_PERFORMANCE_SAVE_FAILED;
                     return false;
                 }
@@ -1208,8 +1258,18 @@ class SessionController {
             return false;
         }
 
-        if (Model.sameString(outcome, "completed") && !_sync.enqueueFinalWorkout(ended)) {
-            return false;
+        if (Model.sameString(outcome, "completed")) {
+            // Making the upload job and saving it are a callback each.
+            if (!_jobMade) {
+                _job = UploadLogic.makeJob(ended);
+                _jobMade = true;
+                return false;
+            }
+            if (!_sync.enqueueFinalJob(_job)) {
+                return false;
+            }
+            _job = null;
+            _jobMade = false;
         }
 
         var tombstone = {
@@ -1236,7 +1296,34 @@ class SessionController {
     }
 
     public function prepareWorkoutStart(templateId as String, now as Number) as Boolean {
-        if (_pendingStartConfig != null || _pendingStartSession != null) {
+        // From here until the workout is over no sync runs (a pivot would swap the routines).
+        _sync.pauseForWorkout();
+        var prepared = prepareStart(templateId, now);
+        if (!prepared) {
+            _sync.resumeAfterFailedStart();
+        }
+        return prepared;
+    }
+
+    // The routine that replaced a synced one which a pivot removed after the list was shown.
+    private function successorRoutine(oldId as String) as Dictionary? {
+        var old = _store.peekRoutine(oldId);
+        if (old == null) {
+            return null;
+        }
+        var same = [];
+        var days = routineDays();
+        for (var i = 0; i < days.size(); i++) {
+            if (Model.sameString((days[i] as Dictionary)["programId"], old["programId"])) {
+                same.add(days[i]);
+            }
+        }
+        var id = Catalog.findRoutineId(same, old["week"] as Number, old["dayInWeek"] as Number);
+        return id == null ? null : loadRoutine(id as String);
+    }
+
+    private function prepareStart(templateId as String, now as Number) as Boolean {
+        if (_pendingStartRoutine != null || _pendingStartSession != null) {
             _errorCode = Err.WORKOUT_IS_ALREADY_STARTING;
             return false;
         }
@@ -1257,8 +1344,8 @@ class SessionController {
         if (config == null) {
             return false;
         }
-        var sequence = (config as Dictionary)["nextSessionSeq"] as Number;
-        var routine = Catalog.routineTemplate(config as Dictionary, templateId);
+        var routine = containsId(config["routineIds"] as Array, templateId) ?
+            loadRoutine(templateId) : successorRoutine(templateId);
         if (routine == null) {
             _errorCode = Err.ROUTINE_NOT_FOUND;
             return false;
@@ -1267,23 +1354,33 @@ class SessionController {
             _errorCode = Err.ROUTINE_HAS_NO_EXERCISES;
             return false;
         }
-        var sessionId = "session-" + sequence.toString();
-        var cache = readLastCache();
-        var candidate = Catalog.createSession(templateId, sessionId, sequence, now, cache,
-            config as Dictionary);
-        if (candidate == null) {
-            _errorCode = Err.WORKOUT_COULD_NOT_BE_CREATED;
-            return false;
-        }
-        _pendingStartConfig = config as Dictionary;
-        _pendingStartSession = candidate as Dictionary;
+        // The last weights are read in the next callback (continueWorkoutStart).
+        dropLastCache();
+        _pendingStartRoutine = routine;
+        _pendingStartSequence = config["nextSessionSeq"] as Number;
+        _pendingStartNow = now;
         _startSequenceReserved = false;
         return true;
     }
 
+    // Between prepare and reserve: true when this call read a record (call again from a new
+    // callback). The last-weights cache, and one history record per call when it must be rebuilt.
+    public function continueWorkoutStart() as Boolean {
+        if (_pendingStartRoutine == null) {
+            return false;
+        }
+        if (!_lastCacheRead) {
+            readLastCache();
+        } else if (_rebuildAt >= 0) {
+            rebuildStep();
+        } else {
+            return false;
+        }
+        return true;
+    }
+
     public function reserveWorkoutStart() as Boolean {
-        if (_pendingStartConfig == null || _pendingStartSession == null ||
-            _startSequenceReserved) {
+        if (_pendingStartRoutine == null || _startSequenceReserved) {
             _errorCode = Err.WORKOUT_COULD_NOT_BE_CREATED;
             cancelWorkoutStart();
             return false;
@@ -1291,20 +1388,33 @@ class SessionController {
         // Re-read the config: a routine sync may have replaced it since prepareWorkoutStart.
         var config = readConfig();
         var sequence = config == null ? 0 : (config as Dictionary)["nextSessionSeq"] as Number;
-        if (config == null ||
-            sequence != (_pendingStartSession as Dictionary)["sessionSeq"]) {
+        if (config == null || sequence != _pendingStartSequence) {
             _errorCode = Err.COULD_NOT_RESERVE_WORKOUT_ID;
+            cancelWorkoutStart();
+            return false;
+        }
+        while (continueWorkoutStart()) {
+        }
+        var routine = _pendingStartRoutine as Dictionary;
+        var sessionConfig = withPrefs(config as Dictionary);
+        sessionConfig["routines"] = [routine];
+        var candidate = Catalog.createSession(routine["id"] as String,
+            "session-" + sequence.toString(), sequence, _pendingStartNow, _lastCache, sessionConfig);
+        dropLastCache();
+        if (candidate == null) {
+            _errorCode = Err.WORKOUT_COULD_NOT_BE_CREATED;
             cancelWorkoutStart();
             return false;
         }
         var nextConfig = SessionLogic.copyDictionary(config as Dictionary);
         nextConfig["nextSessionSeq"] = sequence + 1;
-        if (!writeParts(nextConfig, null, true)) {
+        if (!writeConfig(nextConfig)) {
             _errorCode = Err.COULD_NOT_RESERVE_WORKOUT_ID;
             cancelWorkoutStart();
             return false;
         }
-        _pendingStartConfig = null;
+        _pendingStartRoutine = null;
+        _pendingStartSession = candidate as Dictionary;
         _startSequenceReserved = true;
         _errorCode = Err.NONE;
         return true;
@@ -1324,7 +1434,9 @@ class SessionController {
             fresh[clockKeys[i]] = clock[clockKeys[i]];
         }
         fresh["timedRun"] = null;
-        fresh["fitState"] = "recording";
+        // Read here only: the session's own state decides from now on.
+        var record = Prefs.saveGarminActivity();
+        fresh["fitState"] = record ? "recording" : "off";
         fresh["fitSegments"] = 0;
         fresh["fitUnknownSegments"] = 0;
         _fitSavedInMemory = false;
@@ -1332,7 +1444,7 @@ class SessionController {
         _cacheSaved = false;
         _pendingHistory = null;
         _pendingRecorderState = null;
-        if (!_recorder.start(fresh["templateName"] as String)) {
+        if (record && !_recorder.start(fresh["templateName"] as String)) {
             _errorCode = Err.ACTIVITY_RECORDING_FAILED_TO_START;
             cancelWorkoutStart();
             return false;
@@ -1349,9 +1461,12 @@ class SessionController {
     }
 
     public function cancelWorkoutStart() as Void {
-        _pendingStartConfig = null;
+        _pendingStartRoutine = null;
+        dropLastCache();
         _pendingStartSession = null;
         _startSequenceReserved = false;
+        // Does nothing when the workout did start.
+        _sync.resumeAfterFailedStart();
     }
 
     public function addSet(entryId as String) as Boolean {
@@ -1404,8 +1519,12 @@ class SessionController {
 
     // Settings → Diagnostics text.
     public function diagnostics() as String {
-        // Version, watch, stopped-in step and last sync reason, then the timings; nothing twice.
-        return Breadcrumb.summary(LiftosaurLogic.loadSyncProblem()) + " · " +
+        // Version, watch, stopped-in step, last sync and upload reason, then the timings.
+        var upload = LiftosaurLogic.loadUploadProblem();
+        var hook = LiftosaurLogic.loadHookProblem();
+        return Breadcrumb.summary(LiftosaurLogic.loadSyncProblem()) +
+            (upload == null ? "" : " · Last upload: " + (upload as String)) +
+            (hook == null ? "" : " · Webhook: " + (hook as String)) + " · " +
             "Max commit " + _maxCommitMs.toString() + " ms · Parse " +
             (_syncMs < 0 ? "n/a" : _syncMs.toString() + " ms") + " · Free " +
             (System.getSystemStats().freeMemory / 1024).toString() + " KB";
@@ -1491,177 +1610,6 @@ class SessionController {
         return candidate != null && commit(candidate as Dictionary);
     }
 
-    private function sessionAlternativeSnapshot(source as Dictionary,
-                                                previousExercise as Dictionary,
-                                                entryId as String,
-                                                definition as Dictionary,
-                                                loadType as String,
-                                                setCount as Number) as Dictionary? {
-        var sourceTargets = definition["setTargets"];
-        if (!(sourceTargets instanceof Array) || (sourceTargets as Array).size() == 0 ||
-            !Model.validLoadType(loadType)) {
-            _errorCode = Err.EXERCISE_CHOICE_INVALID;
-            return null;
-        }
-        var targets = [];
-        for (var i = 0; i < setCount; i++) {
-            var target = (sourceTargets as Array)[i < (sourceTargets as Array).size() ?
-                i : (sourceTargets as Array).size() - 1] as Dictionary;
-            targets.add(SessionLogic.copyDictionary(target));
-        }
-        var entry = SessionLogic.copyDictionary(definition);
-        entry["entryId"] = entryId;
-        entry["exerciseId"] = definition["id"];
-        entry["liftosaurEntryId"] = null;
-        entry["workingSetCount"] = setCount;
-        entry["setTargets"] = targets;
-        var routine = {
-            "id" => source["templateId"], "name" => source["templateName"],
-            "revision" => source["templateRevision"], "programId" => source["programId"],
-            "week" => source["week"], "dayInWeek" => source["dayInWeek"],
-            "entries" => [entry]
-        };
-        var config = readConfig();
-        if (config == null) {
-            return null;
-        }
-        var sessionConfig = SessionLogic.copyDictionary(config as Dictionary);
-        sessionConfig["routines"] = [routine];
-        var generated = Catalog.createSession(source["templateId"] as String,
-            source["id"] as String, source["sessionSeq"] as Number,
-            source["startedAt"] as Number, readLastCache(), sessionConfig);
-        if (generated == null) {
-            _errorCode = Err.EXERCISE_CHOICE_INVALID;
-            return null;
-        }
-        var alternative = SessionLogic.copyDictionary(
-            (generated as Dictionary)["exercises"][0] as Dictionary);
-        alternative["liftosaurEntryId"] = null;
-        alternative["liftosaurPlannedSetCount"] = null;
-        return alternative;
-    }
-
-    private function substitutionSnapshot(source as Dictionary, from as String,
-                                          to as String) as Array? {
-        var existing = source["substitutions"];
-        var changes = existing instanceof Array ? (existing as Array).slice(0, null) : [];
-        for (var i = 0; i < changes.size(); i++) {
-            var change = changes[i] as Dictionary;
-            if (Model.sameString(change["from"], from) && Model.sameString(change["to"], to)) {
-                return changes;
-            }
-        }
-        if (changes.size() >= Model.MAX_ENTRIES) {
-            return null;
-        }
-        changes.add({"from" => from, "to" => to});
-        return changes;
-    }
-
-    public function replaceSessionExercise(entryId as String,
-                                           definition as Dictionary,
-                                           loadType as String) as Boolean {
-        if (!isWorkoutRunning() || !(definition["id"] instanceof String) ||
-            !Model.validLoadType(loadType)) {
-            return false;
-        }
-        var source = _session as Dictionary;
-        var index = SessionLogic.exerciseIndex(source, entryId);
-        var exercises = source["exercises"] as Array;
-        if (index < 0 || SessionLogic.completedCount(exercises[index] as Dictionary) > 0 ||
-            source["timedRun"] instanceof Dictionary) {
-            _errorCode = Err.FINISH_OR_PAUSE_THE_CURRENT_SET_FIRST;
-            return false;
-        }
-        var old = exercises[index] as Dictionary;
-        var substitutions = substitutionSnapshot(source, old["name"] as String,
-            definition["name"] as String);
-        if (substitutions == null) {
-            _errorCode = Err.EXERCISE_CHOICE_INVALID;
-            return false;
-        }
-        var replacement = sessionAlternativeSnapshot(source, old, entryId, definition,
-            loadType, old["plannedSetCount"] as Number);
-        if (replacement == null) {
-            return false;
-        }
-        var candidate = SessionLogic.copyDictionary(source);
-        var nextExercises = [];
-        for (var i = 0; i < exercises.size(); i++) {
-            nextExercises.add(i == index ? replacement : exercises[i]);
-        }
-        candidate["exercises"] = nextExercises;
-        candidate["substitutions"] = substitutions;
-        var rest = candidate["rest"];
-        if (rest instanceof Dictionary && Model.sameString(rest["entryId"], entryId)) {
-            candidate["rest"] = null;
-        }
-        candidate["nextSetSequence"] = (candidate["nextSetSequence"] as Number) + 1;
-        return commit(candidate);
-    }
-
-    public function addSessionAlternative(entryId as String,
-                                          definition as Dictionary,
-                                          loadType as String) as Boolean {
-        if (!isWorkoutRunning() || !(definition["id"] instanceof String) ||
-            !Model.validLoadType(loadType)) {
-            return false;
-        }
-        var source = _session as Dictionary;
-        var index = SessionLogic.exerciseIndex(source, entryId);
-        var oldExercises = source["exercises"] as Array;
-        if (index < 0 || source["timedRun"] instanceof Dictionary) {
-            _errorCode = Err.FINISH_OR_PAUSE_THE_CURRENT_SET_FIRST;
-            return false;
-        }
-        var old = oldExercises[index] as Dictionary;
-        var completed = SessionLogic.completedCount(old);
-        var remaining = (old["plannedSetCount"] as Number) - completed;
-        if (completed == 0 || remaining < 1 || oldExercises.size() >= Model.MAX_ENTRIES) {
-            _errorCode = Err.ROUTINE_LIMIT_REACHED;
-            return false;
-        }
-        var substitutions = substitutionSnapshot(source, old["name"] as String,
-            definition["name"] as String);
-        if (substitutions == null) {
-            _errorCode = Err.EXERCISE_CHOICE_INVALID;
-            return false;
-        }
-        var seq = 1;
-        var entryIdNew = "alt-" + source["sessionSeq"].toString() + "-" + seq.toString();
-        while (SessionLogic.exerciseIndex(source, entryIdNew) >= 0) {
-            seq++;
-            entryIdNew = "alt-" + source["sessionSeq"].toString() + "-" + seq.toString();
-        }
-        var alternative = sessionAlternativeSnapshot(source, old, entryIdNew,
-            definition, loadType, remaining);
-        if (alternative == null) {
-            return false;
-        }
-        var closed = SessionLogic.copyDictionary(old);
-        closed["closedEarly"] = true;
-        var nextExercises = [];
-        for (var i = 0; i < oldExercises.size(); i++) {
-            nextExercises.add(i == index ? closed : oldExercises[i]);
-            if (i == index) {
-                nextExercises.add(alternative);
-            }
-        }
-        var candidate = SessionLogic.copyDictionary(source);
-        candidate["exercises"] = nextExercises;
-        candidate["substitutions"] = substitutions;
-        var rest = candidate["rest"];
-        if (rest instanceof Dictionary && Model.sameString(rest["entryId"], entryId)) {
-            candidate["rest"] = null;
-        }
-        candidate["nextSetSequence"] = (candidate["nextSetSequence"] as Number) + 1;
-        if (SessionLogic.totals(candidate)["planned"] > Model.MAX_SETS_PER_WORKOUT) {
-            _errorCode = Err.ROUTINE_LIMIT_REACHED;
-            return false;
-        }
-        return commit(candidate);
-    }
-
     public function finish(outcome as String, now as Number) as Boolean {
         if (hasPendingFinalization()) {
             _errorCode = Err.WORKOUT_IS_ALREADY_FINISHING;
@@ -1710,7 +1658,9 @@ class SessionController {
         candidate["elapsedSec"] = WorkoutClock.elapsed(candidate, now);
         candidate["activeSec"] = WorkoutClock.active(candidate, now);
         candidate["rest"] = null;
-        if (Model.sameString(outcome, "completed")) {
+        if (Model.sameString(candidate["fitState"], "off")) {
+            // Nothing was recorded, so there is nothing to save or discard.
+        } else if (Model.sameString(outcome, "completed")) {
             candidate["fitState"] = _recorder.hasSession() ? "saving" :
                 (candidate["fitSegments"] instanceof Number && candidate["fitSegments"] > 0 ?
                     "segment_saved" : "unknown");
@@ -1724,6 +1674,9 @@ class SessionController {
         _historySaved = false;
         _cacheSaved = false;
         _historyAlreadyWritten = false;
+        _job = null;
+        _jobMade = false;
+        dropLastCache();
         return true;
     }
 

@@ -264,7 +264,12 @@ class Store {
     }
 
     private function readGeneration(domain as String, generation as String) as Dictionary? {
-        var record = readEnvelope(domain, generation);
+        return usable(domain, generation, readEnvelope(domain, generation));
+    }
+
+    // The envelope with a payload that may be used (null: none, or the payload is rejected).
+    private function usable(domain as String, generation as String,
+                            record as Dictionary?) as Dictionary? {
         if (record == null) {
             return null;
         }
@@ -290,36 +295,45 @@ class Store {
         return record;
     }
 
+    // The payload of the newer generation. Only that one is validated (a heavy record takes a
+    // large share of the watchdog budget); the older one is validated when the newer is unusable.
     public function loadPair(domain as String) as Dictionary? {
         _badRecord = false;
         _futureRecord = false;
         _recoveredRecord = false;
-        // Both revisions known and the older generation already validated (or absent): read only
-        // the newer one, so a load holds one stored copy, not two.
+        // Both revisions known (both envelopes were clean): read only the newer one first, so a
+        // load holds one stored copy, not two.
         var ra = _revs[domain + ".a"];
         var rb = _revs[domain + ".b"];
-        if (ra instanceof Number && rb instanceof Number && !Model.sameString(domain, "last")) {
-            var aNewer = (ra as Number) >= (rb as Number);
-            var older = aNewer ? (rb as Number) : (ra as Number);
-            var olderKey = domain + (aNewer ? ".b" : ".a");
-            if (older == 0 || _validated[olderKey] == older) {
-                var newest = readGeneration(domain, aNewer ? "a" : "b");
-                if (newest != null) {
-                    _recoveredRecord = older == 0;
-                    return newest["payload"] as Dictionary;
-                }
-            }
+        var known = ra instanceof Number && rb instanceof Number;
+        var a = null;
+        var b = null;
+        var aFirst = true;
+        var otherAbsent = false;
+        if (known) {
+            aFirst = (ra as Number) >= (rb as Number);
+            otherAbsent = (aFirst ? rb : ra) == 0;
+        } else {
+            a = readEnvelope(domain, "a");
+            b = readEnvelope(domain, "b");
+            aFirst = b == null || (a != null && a["rev"] >= b["rev"]);
+            otherAbsent = (aFirst ? b : a) == null;
         }
-        var a = readGeneration(domain, "a");
-        var b = readGeneration(domain, "b");
-        if (a == null && b == null) {
+        var first = aFirst ? "a" : "b";
+        var record = usable(domain, first,
+            known ? readEnvelope(domain, first) : (aFirst ? a : b) as Dictionary?);
+        if (record != null) {
+            _recoveredRecord = otherAbsent;
+            return record["payload"] as Dictionary;
+        }
+        var second = aFirst ? "b" : "a";
+        record = usable(domain, second,
+            known ? readEnvelope(domain, second) : (aFirst ? b : a) as Dictionary?);
+        if (record == null) {
             return null;
         }
-        if (a == null || b == null) {
-            _recoveredRecord = true;
-            return (a != null ? a : b)["payload"] as Dictionary;
-        }
-        return (a["rev"] >= b["rev"] ? a : b)["payload"] as Dictionary;
+        _recoveredRecord = true;
+        return record["payload"] as Dictionary;
     }
 
     // The lower valid generation is retained as the config fallback after an atomic routine pivot.
@@ -515,19 +529,104 @@ class Store {
         return payload["id"] as String;
     }
 
-    // Liftosaur key entered on the watch (app storage stays on the device, unlike Properties).
-    public function loadApiKey() as String? {
+    // The Liftosaur key lives in the app property "liftosaurKey", which the phone settings write
+    // too. Properties reach the disk only when the app stops, so the "apikey" domain (the only
+    // place up to 0.6.x) keeps a safety copy until a later launch finds a key in the property.
+    // The copy of a saved key also holds "over", what the property held before: a property still
+    // (or again) saying that has lost the newer key.
+    private var _keyWritten as Boolean = false;
+
+    // Seams for tests. null = the property cannot be read, "" = no key.
+    public function readKeyProperty() as String? {
+        return Prefs.apiKey();
+    }
+
+    public function writeKeyProperty(key as String) as Boolean {
+        return Prefs.setApiKey(key);
+    }
+
+    // True when the property holds the key now (read back).
+    private function fillKeyProperty(key as String) as Boolean {
+        if (!writeKeyProperty(key) || !Model.sameString(readKeyProperty(), key)) {
+            return false;
+        }
+        _keyWritten = true;
+        return true;
+    }
+
+    private function loadKeyCopy() as Dictionary? {
         var payload = loadPair("apikey");
         return payload == null || hasUnsupportedRecord() || hasCorruptRecord() ||
-            !Model.validNonblankText(payload["key"], 128) ? null : payload["key"] as String;
+            !Model.validNonblankText(payload["key"], 128) ? null : payload;
     }
 
+    public function loadApiKey() as String? {
+        var raw = readKeyProperty();
+        var key = LiftosaurLogic.cleanKey(raw);
+        var payload = loadKeyCopy();
+        if (payload == null) {
+            return key;
+        }
+        var copy = payload["key"] as String;
+        if (key != null) {
+            var over = payload["over"];
+            var same = Model.sameString(key, copy);
+            if (!_keyWritten && !same && over instanceof String && Model.sameString(raw, over)) {
+                fillKeyProperty(copy);
+                return copy;
+            }
+            // Written in this launch and different now: changed on the phone, even back to "over".
+            if (!_keyWritten || !same) {
+                deletePair("apikey");
+            }
+            return key;
+        }
+        // Unreadable, or something that is no key: leave both alone and go on with the copy.
+        if (raw == null || LiftosaurLogic.trim(raw as String).length() > 0) {
+            return copy;
+        }
+        if (_keyWritten) {
+            // Written and read back in this launch and empty now: cleared on the phone.
+            deletePair("apikey");
+            _keyWritten = false;
+            return null;
+        }
+        if (!fillKeyProperty(copy)) {
+            // A value that reads back differently must not win over the copy later.
+            writeKeyProperty("");
+        }
+        return copy;
+    }
+
+    // Saved when either the property or the copy took it.
     public function saveApiKey(key as String) as Boolean {
-        return Model.validNonblankText(key, 128) && commitPair("apikey", {"key" => key});
+        if (!Model.validNonblankText(key, 128)) {
+            return false;
+        }
+        var before = readKeyProperty();
+        var prior = loadKeyCopy();
+        // Typed again in one launch: what is on disk is still what came before the first one.
+        if (_keyWritten && prior != null && Model.sameString(before, prior["key"]) &&
+            prior["over"] instanceof String) {
+            before = prior["over"] as String;
+        }
+        var written = fillKeyProperty(key);
+        if (!written) {
+            // Only the copy holds the new key: loadApiKey must not take the property for newer.
+            _keyWritten = false;
+            before = readKeyProperty();
+        }
+        var payload = {"key" => key};
+        if (before != null) {
+            payload["over"] = before;
+        }
+        return commitPair("apikey", payload) || written;
     }
 
-    public function deleteApiKey() as Void {
+    public function deleteApiKey() as Boolean {
+        _keyWritten = false;
         deletePair("apikey");
+        return writeKeyProperty("");
     }
 
     public function saveDeviceId(id as String) as Boolean {
@@ -537,6 +636,13 @@ class Store {
     public function saveUpload(payload as Dictionary) as Boolean {
         return Model.validId(payload["sessionId"]) &&
             commitPair("upload." + (payload["sessionId"] as String), payload);
+    }
+
+    // As saveUpload, for a job that is valid by construction: loaded with loadUpload and changed
+    // only in its state or error, or just returned by UploadLogic (which validated it).
+    public function saveUploadChecked(payload as Dictionary) as Boolean {
+        return Model.validId(payload["sessionId"]) &&
+            commitPairChecked("upload." + (payload["sessionId"] as String), payload);
     }
 
     public function deleteUpload(id as String) as Void {
@@ -623,6 +729,141 @@ class Store {
             "status" => payload["status"]};
     }
 
+    const PEEK_ROUTINE = 0;
+    const PEEK_UPLOAD = 1;
+    const PEEK_HISTORY = 2;
+
+    // The fields a list shows, read from the newest generation that has them, without walking
+    // the whole record; the record is validated when it is loaded for use. Null when nothing
+    // usable is stored (hasCorruptRecord / hasUnsupportedRecord as after loadPair).
+    private function peek(domain as String, kind as Number, id as String) as Dictionary? {
+        _badRecord = false;
+        _futureRecord = false;
+        _recoveredRecord = false;
+        var best = null;
+        var bestRev = 0;
+        var badRev = 0;
+        for (var g = 0; g < 2; g++) {
+            // One envelope at a time: a routine is large.
+            var record = readEnvelope(domain, g == 0 ? "a" : "b");
+            if (record == null) {
+                continue;
+            }
+            var rev = record["rev"] as Number;
+            var payload = record["payload"] as Dictionary;
+            record = null;
+            var summary = kind == PEEK_ROUTINE ? routineSummary(payload, id) :
+                (kind == PEEK_UPLOAD ? uploadSummary(payload, id) : historySummary(payload));
+            if (summary == null) {
+                badRev = rev > badRev ? rev : badRev;
+            } else if (best == null || rev > bestRev) {
+                best = summary;
+                bestRev = rev;
+            }
+        }
+        if (badRev > bestRev) {
+            _badRecord = true;
+        }
+        return best;
+    }
+
+    // {id, name, week, dayInWeek, programId, exercises (count), empty} of a stored routine.
+    public function peekRoutine(id as String) as Dictionary? {
+        return peek("routine." + id, PEEK_ROUTINE, id);
+    }
+
+    // {sessionId, state, lastError, name (of the workout)} of a stored upload job.
+    public function peekUpload(id as String) as Dictionary? {
+        return peek("upload." + id, PEEK_UPLOAD, id);
+    }
+
+    // What the History list shows of one workout, plus "domain" to load it by.
+    public function peekHistory(domain as String) as Dictionary? {
+        var summary = peek(domain, PEEK_HISTORY, "");
+        if (summary != null) {
+            summary["domain"] = domain;
+        }
+        return summary;
+    }
+
+    private function routineSummary(payload as Dictionary, id as String) as Dictionary? {
+        var entries = payload["entries"];
+        if (!Model.sameString(payload["id"], id) ||
+            !Model.validNonblankText(payload["name"], Model.MAX_DAY_NAME_BYTES) ||
+            !Model.inRange(payload["week"], 1, 1000, false) ||
+            !Model.inRange(payload["dayInWeek"], 1, 1000, false) ||
+            !Model.validProgramId(payload["programId"]) ||
+            !(entries instanceof Array) || (entries as Array).size() > Model.MAX_ENTRIES) {
+            return null;
+        }
+        var count = (entries as Array).size();
+        return {"id" => id, "name" => payload["name"], "week" => payload["week"],
+            "dayInWeek" => payload["dayInWeek"], "programId" => payload["programId"],
+            "exercises" => count, "empty" => count == 0};
+    }
+
+    private function uploadSummary(payload as Dictionary, id as String) as Dictionary? {
+        var routine = payload["routine"];
+        var state = payload["state"];
+        if (!Model.sameString(payload["sessionId"], id) || !(routine instanceof Dictionary) ||
+            !Model.validNonblankText((routine as Dictionary)["name"], Model.MAX_DAY_NAME_BYTES) ||
+            !(Model.sameString(state, Liftosaur.STATE_START) ||
+              Model.sameString(state, Liftosaur.STATE_SETS) ||
+              Model.sameString(state, Liftosaur.STATE_FINISH) ||
+              Model.sameString(state, Liftosaur.STATE_BLOCKED) ||
+              Model.sameString(state, Liftosaur.STATE_DONE)) ||
+            !Model.validText(payload["lastError"], 48, true)) {
+            return null;
+        }
+        return {"sessionId" => id, "state" => state, "lastError" => payload["lastError"],
+            "name" => (routine as Dictionary)["name"]};
+    }
+
+    private function historySummary(payload as Dictionary) as Dictionary? {
+        var exercises = payload["exercises"];
+        var status = payload["status"];
+        if (!Model.validId(payload["id"]) ||
+            !Model.inRange(payload["sessionSeq"], 1, 2147483647, false) ||
+            !(Model.sameString(status, "completed") || Model.sameString(status, "aborted")) ||
+            !Model.validNonblankText(payload["templateName"], Model.MAX_DAY_NAME_BYTES) ||
+            !Model.inRange(payload["endedAt"], 0, 2147483647, false) ||
+            !(exercises instanceof Array) || (exercises as Array).size() < 1 ||
+            (exercises as Array).size() > Model.MAX_ENTRIES) {
+            return null;
+        }
+        // The counts of SessionLogic.totals.
+        var done = 0;
+        var planned = 0;
+        for (var i = 0; i < (exercises as Array).size(); i++) {
+            var exercise = (exercises as Array)[i];
+            if (!(exercise instanceof Dictionary)) {
+                return null;
+            }
+            var slots = (exercise as Dictionary)["slots"];
+            var count = (exercise as Dictionary)["plannedSetCount"];
+            if (!(slots instanceof Array) || (slots as Array).size() > Model.MAX_SETS ||
+                !Model.inRange(count, 1, Model.MAX_SETS, false)) {
+                return null;
+            }
+            var logged = 0;
+            for (var s = 0; s < (slots as Array).size(); s++) {
+                var slot = (slots as Array)[s];
+                if (!(slot instanceof Dictionary)) {
+                    return null;
+                }
+                if ((slot as Dictionary)["completed"] != null) {
+                    logged++;
+                }
+            }
+            done += logged;
+            planned += (exercise as Dictionary)["closedEarly"] == true ? logged : count as Number;
+        }
+        return {"id" => payload["id"], "sessionSeq" => payload["sessionSeq"],
+            "templateName" => payload["templateName"], "status" => status,
+            "completionKind" => payload["completionKind"], "fitState" => payload["fitState"],
+            "endedAt" => payload["endedAt"], "done" => done, "planned" => planned};
+    }
+
     // Removes both generations of a domain (a leftover key is harmless, so failures are ignored).
     public function deletePair(domain as String) as Void {
         forgetRevisions(domain);
@@ -684,6 +925,41 @@ class Store {
         }
         _revs[domain + "." + target] = currentRevision + 1;
         return true;
+    }
+
+    // A webhook call still to be made: [epoch seconds since when, attempts that got no answer].
+    // A damaged value counts as none.
+    public function loadHook() as Array? {
+        var raw = null;
+        try {
+            raw = readKey("hook.due");
+        } catch (error) {
+            return null;
+        }
+        if (!(raw instanceof Array) || (raw as Array).size() != 2 ||
+            !Model.inRange((raw as Array)[0], 0, 2147483647, false) ||
+            !Model.inRange((raw as Array)[1], 0, 2147483647, false)) {
+            return null;
+        }
+        return raw as Array;
+    }
+
+    public function saveHook(since as Number, attempts as Number) as Void {
+        try {
+            writeKey("hook.due", [since, attempts]);
+        } catch (error) {
+        }
+    }
+
+    public function clearHook() as Void {
+        try {
+            removeKey("hook.due");
+        } catch (error) {
+        }
+    }
+
+    public function removeKey(key as String) as Void {
+        Application.Storage.deleteValue(key);
     }
 
     // Workout clock checkpoint: [sessionId, time] in one small key, written every 30 s instead of

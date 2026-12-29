@@ -118,9 +118,8 @@ module UiLogicTests {
             Model.sameString(saveSome, FinishLogic.ACT_SAVE);
         var okDiscard = Model.sameString(discard, FinishLogic.ACT_CONFIRM_DISCARD) &&
             Model.sameString(FinishLogic.actionFor(FinishLogic.DISCARD, 0), FinishLogic.ACT_CONFIRM_DISCARD);
-        var okBack = Model.sameString(FinishLogic.backAction(), FinishLogic.ACT_RESUME);
         return WorkoutTests.check(logger, okLabels && okMove, "Resume, Save, Discard in order; UP/DOWN wrap") &&
-            WorkoutTests.check(logger, okResume && okBack, "Resume is first; BACK resumes") &&
+            WorkoutTests.check(logger, okResume, "Resume is first") &&
             WorkoutTests.check(logger, okSave, "Save needs a logged set") &&
             WorkoutTests.check(logger, okDiscard, "Discard asks for confirmation");
     }

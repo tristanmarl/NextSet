@@ -61,7 +61,8 @@ class DemoApp extends NextSetApp {
             view = new ExerciseView(row);
         } else if (_screen == 1) {
             // Plain set screen (first warmup up next, seven sets); the rest is skipped for the next ones.
-            controller().restAction("skip", Time.now().value());
+            var resting = controller().session() as Dictionary;
+            resting["rest"] = null;
             view = new ExerciseView(press);
         } else if (_screen == 2) {
             // Timed set: hold UP changes the time (clock icon).
@@ -90,7 +91,7 @@ class DemoApp extends NextSetApp {
         } else if (_screen == 9) {
             // "Edit last set": the two-level editor.
             var exercise = UiFormat.exercise(controller().session() as Dictionary, row) as Dictionary;
-            view = new SetEditView(row, UiFormat.lastSlot(exercise), true, false);
+            view = new SetEditView(row, SessionLogic.lastLoggedSlot(exercise), true, false);
         } else {
             view = new HomeView();
         }

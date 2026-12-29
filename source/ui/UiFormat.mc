@@ -20,34 +20,6 @@ module UiFormat {
         return _captionFont as Graphics.FontType;
     }
 
-    // "65 kg × 8" with the focused part yellow and underlined (reps when loadText is null).
-    // Returns the bottom of the line like drawLine.
-    function drawSetValue(dc as Dc, loadText as String?, repsText as String, loadFocused as Boolean,
-                          y as Number, font as Graphics.FontType) as Number {
-        var height = dc.getFontHeight(font);
-        var parts = loadText == null ? [repsText] : [loadText as String, " × ", repsText];
-        var focused = loadText == null ? 0 : (loadFocused ? 0 : 2);
-        var total = 0;
-        for (var i = 0; i < parts.size(); i++) {
-            total += dc.getTextWidthInPixels(parts[i] as String, font);
-        }
-        var x = (dc.getWidth() - total) / 2;
-        for (var i = 0; i < parts.size(); i++) {
-            var width = dc.getTextWidthInPixels(parts[i] as String, font);
-            var color = i == focused ? Graphics.COLOR_YELLOW : Graphics.COLOR_WHITE;
-            dc.setColor(color, Graphics.COLOR_BLACK);
-            dc.drawText(x, y, font, parts[i] as String, Graphics.TEXT_JUSTIFY_LEFT);
-            if (i == focused) {
-                dc.setPenWidth(2);
-                dc.drawLine(x, y + height - 2, x + width, y + height - 2);
-                dc.setPenWidth(1);
-            }
-            x += width;
-        }
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
-        return y + height;
-    }
-
     // Big centred value such as "55 kg × 9": parts are [text, kind] with kind "num" (big number
     // font), "unit" (small text) or "sep" (small text with spaces). `focus` is the index of the
     // part drawn yellow and underlined (-1 for none). Numbers shrink until the row fits; parts
@@ -197,7 +169,9 @@ module UiFormat {
         if (Model.sameString(type, "bodyweight")) {
             return [["BW", "unit"], ["×", "sep"], reps];
         }
-        return [[load100(draft["load100"] as Number), "num"],
+        // The number fonts hold digits and few signs, so the dash uses the unit font.
+        var load = draftLoad(exercise, draft["load100"] as Number);
+        return [[load, Model.sameString(load, NO_LOAD) ? "unit" : "num"],
             [unit(exercise) + (Model.sameString(type, "assistance") ? " assist" : ""), "unit"], ["×", "sep"], reps];
     }
 
@@ -289,13 +263,6 @@ module UiFormat {
         return index < 0 ? null : (session["exercises"] as Array)[index] as Dictionary;
     }
 
-    function progress(exercise as Dictionary) as String {
-        var done = SessionLogic.completedCount(exercise);
-        var planned = exercise["plannedSetCount"] as Number;
-        var suffix = Model.sameString(SessionLogic.exerciseStatus(exercise), "closed") ? " closed" : "";
-        return done.toString() + "/" + planned.toString() + suffix;
-    }
-
     // "1 set", "12 sets".
     function plural(count as Number, noun as String) as String {
         return count.toString() + " " + noun + (count == 1 ? "" : "s");
@@ -324,35 +291,6 @@ module UiFormat {
         return (total / 60).toString() + ":" + (total % 60 < 10 ? "0" : "") + (total % 60).toString();
     }
 
-    // "+m:ss" counting up once the rest has run out and is still waiting for the next set.
-    function restOvertime(session as Dictionary) as String? {
-        var rest = session["rest"];
-        if (!(rest instanceof Dictionary) || !Model.sameString(rest["state"], "expired")) {
-            return null;
-        }
-        return "+" + clockText(RestClock.overtime(rest as Dictionary, Time.now().value()));
-    }
-
-    // Rest line with the clock icon for overtime (green); returns the next y.
-    function drawRestLine(dc as Dc, session as Dictionary, y as Number,
-                          font as Graphics.FontType) as Number {
-        var running = restStatus(session);
-        var over = running == null ? restOvertime(session) : null;
-        if (running == null && over == null) {
-            return y;
-        }
-        if (over == null) {
-            dc.setColor(Graphics.COLOR_YELLOW, Graphics.COLOR_BLACK);
-            return drawLine(dc, running as String, y, font) + 3;
-        }
-        var s = Icons.unit(dc);
-        var width = dc.getTextWidthInPixels(over as String, font);
-        var height = dc.getFontHeight(font);
-        Icons.clock(dc, dc.getWidth() / 2 - width / 2 - s * 2, y + height / 2, s, Graphics.COLOR_GREEN);
-        dc.setColor(Graphics.COLOR_GREEN, Graphics.COLOR_BLACK);
-        return drawLine(dc, over as String, y, font) + 3;
-    }
-
     // Confirmation after logging: "Set 2 · 65 kg × 8", "Warmup 1 · …".
     function confirmText(exercise as Dictionary, slot as Number) as String? {
         var found = Model.slotAt(exercise, slot);
@@ -369,29 +307,21 @@ module UiFormat {
         return label + " · " + value;
     }
 
-    function restStatus(session as Dictionary) as String? {
-        var rest = session["rest"];
-        if (!(rest instanceof Dictionary)) {
-            return null;
-        }
-        if (!Model.sameString(rest["state"], "running")) {
-            return null;
-        }
-        var seconds = RestClock.remaining(rest as Dictionary, Time.now().value());
-        var minutes = seconds / 60;
-        var remainder = seconds % 60;
-        return "REST " + minutes.toString() + ":" +
-            (remainder < 10 ? "0" : "") + remainder.toString();
+    const NO_LOAD = "–";
+
+    // A draft's load; a dash while the weight was never entered (askLoad, see SessionLogic).
+    function draftLoad(exercise as Dictionary, value as Number) as String {
+        return exercise["askLoad"] == true && value == 0 ? NO_LOAD : load100(value);
     }
 
     function draftLine(exercise as Dictionary, slotIndex as Number) as String {
         var draft = (Model.slotAt(exercise, slotIndex) as Dictionary)["draft"] as Dictionary;
         var type = exercise["loadType"];
         if (Model.sameString(type, "weight")) {
-            return load100(draft["load100"] as Number) + " " + unit(exercise) + " × " + repsText(exercise, slotIndex);
+            return draftLoad(exercise, draft["load100"] as Number) + " " + unit(exercise) + " × " + repsText(exercise, slotIndex);
         }
         if (Model.sameString(type, "assistance")) {
-            return load100(draft["load100"] as Number) + " " + unit(exercise) + " assist × " + repsText(exercise, slotIndex);
+            return draftLoad(exercise, draft["load100"] as Number) + " " + unit(exercise) + " assist × " + repsText(exercise, slotIndex);
         }
         if (Model.sameString(type, "bodyweight")) {
             return "Bodyweight × " + repsText(exercise, slotIndex);
@@ -404,129 +334,6 @@ module UiFormat {
         var slot = Model.slotAt(exercise, slotIndex) as Dictionary;
         var draft = slot["draft"] as Dictionary;
         return draft["reps"].toString() + (slot["amrap"] == true ? "+" : "");
-    }
-
-    // "8–10" when the plan gave a rep range for this set, else null.
-    function repRange(exercise as Dictionary, slotIndex as Number) as String? {
-        var plans = exercise["planTargets"];
-        if (!(plans instanceof Array) || slotIndex < 0 || slotIndex >= (plans as Array).size()) {
-            return null;
-        }
-        var target = (plans as Array)[slotIndex] as Dictionary;
-        return target["minReps"] instanceof Number && target["reps"] instanceof Number ?
-            target["minReps"].toString() + "–" + target["reps"].toString() : null;
-    }
-
-    // "Next: <name> <load> × <reps>" for the open set that follows the running rest.
-    function nextUpLine(session as Dictionary) as String? {
-        var rest = session["rest"];
-        if (!(rest instanceof Dictionary)) {
-            return null;
-        }
-        var next = SessionLogic.nextUp(session, (rest as Dictionary)["entryId"] as String);
-        if (next == null) {
-            return null;
-        }
-        var target = exercise(session, (next as Dictionary)["entryId"] as String) as Dictionary;
-        var name = target["name"] as String;
-        if (name.length() > 16) {
-            name = name.substring(0, 14) + "..";
-        }
-        return "Next: " + name + " " + draftLine(target, (next as Dictionary)["slot"] as Number);
-    }
-
-    function targetLine(exercise as Dictionary, slotIndex as Number) as String? {
-        if (slotIndex >= Model.WARMUP_BASE) {
-            return null;
-        }
-        var plans = exercise["planTargets"];
-        if (plans instanceof Array && slotIndex >= 0 && slotIndex < (plans as Array).size()) {
-            var target = (plans as Array)[slotIndex] as Dictionary;
-            if (Model.sameString(exercise["loadType"], "timed")) {
-                return null;
-            }
-            var draft = ((exercise["slots"] as Array)[slotIndex] as Dictionary)["draft"] as Dictionary;
-            var reps = target["reps"];
-            var load = target["load100"];
-            if (draft["reps"] == reps && draft["load100"] == load) {
-                return null;
-            }
-            if (Model.sameString(exercise["loadType"], "weight") && load instanceof Number) {
-                return "PLAN " + load100(load as Number) + " " + unit(exercise) + " × " + reps.toString();
-            }
-            if (Model.sameString(exercise["loadType"], "assistance") && load instanceof Number) {
-                return "PLAN " + load100(load as Number) + " " + unit(exercise) + " assist × " + reps.toString();
-            }
-            return "PLAN " + reps.toString() + " reps";
-        }
-        var minimum = exercise["targetRepsMin"];
-        var maximum = exercise["targetRepsMax"];
-        if (Model.sameString(exercise["loadType"], "timed") || !(minimum instanceof Number) ||
-            !(maximum instanceof Number)) {
-            return null;
-        }
-        var draft = ((exercise["slots"] as Array)[slotIndex] as Dictionary)["draft"] as Dictionary;
-        if (minimum == maximum) {
-            return draft["reps"] == minimum ? null : "target " + minimum.toString();
-        }
-        return "target " + minimum.toString() + "–" + maximum.toString();
-    }
-
-    function lastLine(exercise as Dictionary, slotIndex as Number) as String? {
-        if (slotIndex >= Model.WARMUP_BASE) {
-            return null;
-        }
-        var last = exercise["last"];
-        if (!(last instanceof Dictionary) || !(last["sets"] instanceof Array)) {
-            return null;
-        }
-        var sets = last["sets"] as Array;
-        var selected = null;
-        for (var i = 0; i < sets.size(); i++) {
-            var tuple = sets[i] as Array;
-            selected = tuple;
-            if (tuple[0] == slotIndex) {
-                break;
-            }
-        }
-        if (selected == null) {
-            return null;
-        }
-        var values = selected as Array;
-        var type = exercise["loadType"];
-        if (Model.sameString(type, "weight")) {
-            return "LAST " + load100(values[1] as Number) + " " + unit(exercise) + " × " + values[2].toString();
-        }
-        if (Model.sameString(type, "assistance")) {
-            return "LAST " + load100(values[1] as Number) + " " + unit(exercise) + " assist × " + values[2].toString();
-        }
-        if (Model.sameString(type, "bodyweight")) {
-            return "LAST bodyweight × " + values[2].toString();
-        }
-        return "LAST " + values[3].toString() + " sec";
-    }
-
-    // The most recently logged slot number (a warmup slot is WARMUP_BASE + index), or -1.
-    function lastSlot(exercise as Dictionary) as Number {
-        var slots = exercise["slots"] as Array;
-        var last = -1;
-        var sequence = -1;
-        for (var i = 0; i < slots.size(); i++) {
-            var completed = slots[i]["completed"];
-            if (completed != null && completed["sequence"] > sequence) {
-                sequence = completed["sequence"];
-                last = i;
-            }
-        }
-        var warmups = exercise["warmupSlots"];
-        for (var i = 0; warmups instanceof Array && i < (warmups as Array).size(); i++) {
-            var completed = (warmups as Array)[i]["completed"];
-            if (completed != null && completed["sequence"] > sequence) {
-                sequence = completed["sequence"];
-                last = Model.WARMUP_BASE + i;
-            }
-        }
-        return last;
     }
 
     // "3" for working set 3, "W2" for the second warmup.

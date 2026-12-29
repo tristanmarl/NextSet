@@ -98,9 +98,11 @@ module EditorLogic {
         return single && mode == MODE_EDIT;
     }
 
-    // One-field editor: BACK always cancels without saving. Two-level editor: BACK saves only in SELECT.
-    function backSaves(single as Boolean, mode as Number) as Boolean {
-        return !single && mode == MODE_SELECT;
+    // Whether closing the next-set editor writes this field: a changed value, or the load while
+    // it was never entered (START on an unchanged 0 confirms "no added weight").
+    function writesField(field as String, value as Number, opened as Number,
+                         unentered as Boolean) as Boolean {
+        return value != opened || (unentered && Model.sameString(field, "load100"));
     }
 
     // The first row is preselected: Continue in the last-set editor, else the weight (reps can

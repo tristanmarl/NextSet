@@ -27,10 +27,10 @@ class NextSetApp extends Application.AppBase {
     public var focusHintSeen as Boolean = false;
     // Transient "Set 2 · 65 kg × 8" confirmation (in memory, ~2 s).
     public var confirmText as String? = null;
-    private var _confirmUntil as Number = 0;
+    private var _confirmUntil as Number? = null;
     private var _tickCount as Number = 0;
-    // System.getTimer() time when the second buzz of the superset cue is due (0 = none).
-    private var _buzzRepeatAt as Number = 0;
+    // System.getTimer() time when the second buzz of the superset cue is due (null = none).
+    private var _buzzRepeatAt as Number? = null;
     private var _lastHr as Number = 0;
     // Heart-rate samples of the running workout (memory only) for the summary's avg and max.
     private var _hrSession as String? = null;
@@ -63,8 +63,14 @@ class NextSetApp extends Application.AppBase {
 
     public function onStart(state as Dictionary?) as Void {
         AppBase.onStart(state);
-        Breadcrumb.onLaunch(Breadcrumb.versionCode(WatchUi.loadResource($.Rez.Strings.AppVersion) as String));
-        _controller.retryUploads();
+        var version = Breadcrumb.versionCode(WatchUi.loadResource($.Rez.Strings.AppVersion) as String);
+        Breadcrumb.onLaunch(version);
+        // Work that stopped the app does not start by itself again.
+        _controller.holdAfterCrash(Breadcrumb.hold(Breadcrumb.last(), version));
+        _controller.migratePrefs();
+        _controller.restoreWebhookNotice();
+        _controller.resumeUploads();
+        _controller.launchRefresh(Time.now().value());
         if (_controller.hasPendingFinalization()) {
             retryPendingFinalization();
         } else if (_controller.isWorkoutRunning()) {
@@ -87,6 +93,13 @@ class NextSetApp extends Application.AppBase {
         stopTimer();
         _controller.saveRecordingSegment();
         AppBase.onStop(state);
+    }
+
+    // Settings from the phone. Light: no request and no heavy storage work here.
+    public function onSettingsChanged() as Void {
+        Prefs.reload();
+        _controller.settingsChanged();
+        WatchUi.requestUpdate();
     }
 
     public function getInitialView() as [Views] or [Views, InputDelegates] {
@@ -141,6 +154,10 @@ class NextSetApp extends Application.AppBase {
 
     public function reserveWorkoutStart() as Void {
         if (!_startPending) {
+            return;
+        }
+        if (_controller.continueWorkoutStart()) {
+            _startTimer.start(method(:reserveWorkoutStart), 150, false);
             return;
         }
         if (!_controller.reserveWorkoutStart()) {
@@ -200,6 +217,9 @@ class NextSetApp extends Application.AppBase {
             return;
         }
         _finishPending = true;
+        // The workout is over (finish() stopped the draft timer with its commit): without the tick,
+        // saving uses at most this timer and the sync timer.
+        stopTimer();
         _startTimer.start(method(:advanceFinalization), 150, false);
     }
 
@@ -211,7 +231,7 @@ class NextSetApp extends Application.AppBase {
         if (_controller.advanceFinalization()) {
             var session = _controller.session() as Dictionary;
             Navigator.finalized(session["status"] as String);
-            _controller.retryUploads();
+            _controller.resumeUploads();
         } else if (_controller.errorMessage() == null) {
             retryPendingFinalization();
         } else {
@@ -272,7 +292,7 @@ class NextSetApp extends Application.AppBase {
     // Single-profile only: the second buzz of a double cue is fired by a later onTick (see
     // BuzzLogic). Without a running tick timer the cue is a single buzz.
     public function buzz(double as Boolean) as Void {
-        _buzzRepeatAt = 0;
+        _buzzRepeatAt = null;
         if (!_controller.vibrationEnabled() || !(Attention has :vibrate)) {
             return;
         }
@@ -292,7 +312,7 @@ class NextSetApp extends Application.AppBase {
         }
         _tickCount++;
         var confirming = confirmText != null;
-        if (confirming && System.getTimer() >= _confirmUntil) {
+        if (confirming && LiftosaurLogic.isDue(_confirmUntil, System.getTimer())) {
             confirmText = null;
         }
         var checkpointDue = _controller.checkpointDue(Time.now().value());
@@ -313,10 +333,10 @@ class NextSetApp extends Application.AppBase {
         }
         // Second buzz of the superset cue: never in a tick that vibrates or writes storage.
         var nowMs = System.getTimer();
-        if (_buzzRepeatAt > 0) {
+        if (_buzzRepeatAt != null) {
             var blocked = vibrate || preAlert || checkpointDue;
             if (BuzzLogic.repeatDue(_buzzRepeatAt, nowMs, blocked)) {
-                _buzzRepeatAt = 0;
+                _buzzRepeatAt = null;
                 if (_controller.vibrationEnabled() && Attention has :vibrate) {
                     try {
                         Attention.vibrate([new Attention.VibeProfile(80, 200)]);
@@ -324,7 +344,7 @@ class NextSetApp extends Application.AppBase {
                     }
                 }
             } else if (BuzzLogic.repeatStale(_buzzRepeatAt, nowMs)) {
-                _buzzRepeatAt = 0;
+                _buzzRepeatAt = null;
             }
         }
         // The set screen and the Overview show the live heart rate: redraw when it changes.
