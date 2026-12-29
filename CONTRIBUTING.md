@@ -134,7 +134,7 @@ Because these crashes cannot be caught, heavy steps write a small breadcrumb to 
 
 ## Device evidence
 
-Simulator results are not device results. Record what was checked on a real watch in [docs/DEVICE_TESTS.md](docs/DEVICE_TESTS.md), with the watch model, NextSet version and date, and keep unverified items marked as pending.
+Simulator results are not device results. [docs/DEVICE_TESTS.md](docs/DEVICE_TESTS.md) lists what still has to be checked on a real watch and what has been confirmed. Add a check only when a change needs a real watch to prove it. When it is done, move it to **Confirmed** as one line with the watch model, NextSet version and date, or delete it if daily use covers it. Delete checks for things that no longer exist, and keep the file at about one page. Unit test and build results do not belong there.
 
 ## Releases (maintainers)
 
