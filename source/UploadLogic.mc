@@ -368,8 +368,7 @@ module UploadLogic {
         if (vars != null) {
             result["userVars"] = vars;
         }
-        return Model.validMappedSet({"entryId" => "x", "setId" => "x",
-            "completed" => result}) ? result : null;
+        return Model.validMappedValues(result) ? result : null;
     }
 
     // 85 -> 8.5, 80 -> 8 (whole numbers stay numbers).
@@ -562,7 +561,7 @@ module UploadLogic {
                 if (append) {
                     mapped["append"] = true;
                 }
-                if (Model.validMappedSet(mapped)) {
+                if (Model.validMappedIds(mapped)) {
                     bodySets.add(mapped);
                 }
             }
@@ -583,7 +582,7 @@ module UploadLogic {
                 var warmupDone = mappedCompleted(saved, warmup, livePlan, null);
                 var warmupMapped = {"entryId" => source["entryId"], "setId" => livePlan["setId"],
                     "completed" => warmupDone};
-                if (warmupDone != null && Model.validMappedSet(warmupMapped)) {
+                if (warmupDone != null && Model.validMappedIds(warmupMapped)) {
                     bodySets.add(warmupMapped);
                 }
             }

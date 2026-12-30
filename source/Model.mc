@@ -14,6 +14,10 @@ module Model {
     const MAX_ENTRIES = 12;
     const MAX_SETS = 10;
     const MAX_SETS_PER_WORKOUT = 60;
+    // Sets of one upload: the logged working sets plus the logged warmups. More than the planned
+    // day has when sets were added on the watch (12 exercises with 4 warmups: 60 + 48). Liftosaur
+    // has no limit for one /workout/sets request.
+    const MAX_MAPPED_SETS = 108;
     const MAX_REPS = 100;
     const MAX_DURATION_SEC = 3600;
     const MAX_REST_SEC = 1800;
@@ -509,9 +513,9 @@ module Model {
         if (!(value instanceof String) || (value as String).length() != 6) {
             return false;
         }
-        var text = value as String;
-        for (var i = 0; i < text.length(); i++) {
-            var code = text.toUtf8Array()[i];
+        var bytes = (value as String).toUtf8Array();
+        for (var i = 0; i < bytes.size(); i++) {
+            var code = bytes[i];
             if (code < 97 || code > 122) {
                 return false;
             }
@@ -520,16 +524,19 @@ module Model {
     }
 
     function validMappedSet(set as Object?) as Boolean {
-        if (!(set instanceof Dictionary)) {
-            return false;
-        }
-        var item = set as Dictionary;
-        var completed = item["completed"];
-        var append = item["append"] == true;
-        if (!validText(item["entryId"], 64, false) || !validText(item["setId"], 64, false) ||
-            !(completed instanceof Dictionary) ||
-            (item["append"] != null && !(item["append"] instanceof Boolean)) ||
-            (append && !validAppendId(item["setId"]))) {
+        return set instanceof Dictionary && validMappedIds(set as Dictionary) &&
+            validMappedValues((set as Dictionary)["completed"]);
+    }
+
+    // The two halves of validMappedSet: the mapping checks each once per set.
+    function validMappedIds(item as Dictionary) as Boolean {
+        return validText(item["entryId"], 64, false) && validText(item["setId"], 64, false) &&
+            (item["append"] == null || item["append"] instanceof Boolean) &&
+            (item["append"] != true || validAppendId(item["setId"]));
+    }
+
+    function validMappedValues(completed as Object?) as Boolean {
+        if (!(completed instanceof Dictionary)) {
             return false;
         }
         var values = completed as Dictionary;
@@ -598,9 +605,10 @@ module Model {
     }
 
     // What UploadLogic.mapChecked adds to a valid job, without walking the job again (that and
-    // the mapping do not fit one callback): every mapped set already passed validMappedSet.
+    // the mapping do not fit one callback): every mapped set already passed both halves of
+    // validMappedSet.
     function validMappedJob(job as Dictionary) as Boolean {
-        if (((job["setsBody"] as Dictionary)["sets"] as Array).size() > MAX_SETS_PER_WORKOUT ||
+        if (((job["setsBody"] as Dictionary)["sets"] as Array).size() > MAX_MAPPED_SETS ||
             !validExtraWarmups(job["extraWarmups"]) || !validMissed(job["missed"])) {
             return false;
         }
@@ -749,7 +757,7 @@ module Model {
         }
         if (setsBody instanceof Dictionary) {
             var mapped = (setsBody as Dictionary)["sets"];
-            if (!(mapped instanceof Array) || (mapped as Array).size() > MAX_SETS_PER_WORKOUT) {
+            if (!(mapped instanceof Array) || (mapped as Array).size() > MAX_MAPPED_SETS) {
                 return false;
             }
             var mappedSets = mapped as Array;

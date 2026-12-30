@@ -67,16 +67,20 @@ module RetryUploadTests {
     (:test)
     function testTooLargeReplyToAppliedWrites(logger as Test.Logger) as Boolean {
         var sets = setsStore();
-        var setsController = new SessionController(sets);
+        var setsController = QueueTests.fake(sets);
         setsController.handleApiResponse(Liftosaur.REQ_UPLOAD_SETS, "session-1", -402, null);
+        SyncStageTests.syncSettle(setsController);
         var oom = setsStore();
-        new SessionController(oom).handleApiResponse(Liftosaur.REQ_UPLOAD_SETS, "session-1", -403, null);
+        var oomController = QueueTests.fake(oom);
+        oomController.handleApiResponse(Liftosaur.REQ_UPLOAD_SETS, "session-1", -403, null);
+        SyncStageTests.syncSettle(oomController);
         var ok = WorkoutTests.check(logger, Model.sameString(stateOf(sets), Liftosaur.STATE_FINISH) &&
             setsController.errorCode() == Err.NONE && Model.sameString(stateOf(oom), Liftosaur.STATE_FINISH),
             "a sets reply too large (-402) or out of memory (-403) counts as applied: on to finish");
         var finish = setsStore();
-        var finishController = new SessionController(finish);
+        var finishController = QueueTests.fake(finish);
         finishController.handleApiResponse(Liftosaur.REQ_UPLOAD_SETS, "session-1", 200, null);
+        SyncStageTests.syncSettle(finishController);
         finishController.handleApiResponse(Liftosaur.REQ_UPLOAD_FINISH, "session-1", -402, null);
         var statuses = finishController.uploadStatuses();
         ok = WorkoutTests.check(logger, finishController.pendingUploadCount() == 0 &&
