@@ -1,6 +1,6 @@
 # Plan: live workout between watch and phone
 
-Status: design, written 2026-12-30. Nothing in it is built. Each gate in [Release gates](#release-gates)
+Status: design for release 0.8.0, written 2026-12-30. Nothing in it is built. Each gate in [Release gates](#release-gates)
 needs an OK before the next one starts.
 
 Sources: NextSet's code, Liftosaur's server and API docs at commit `c33d2ed`, the Connect IQ 9.2.0 SDK
@@ -138,7 +138,7 @@ These facts shape the design. In the harness each one becomes a test.
 | Every write triggers a silent push to the phone, which then syncs. The app also syncs when it comes to the front, but does not ask on its own in between. | source | How long that takes, and how often iOS skips it: to measure |
 | A set sent by the watch sets the rest timer in the phone's workout. | tested | Whether the phone also alerts: to measure |
 | After a finish, repeating it answers 200, starting again answers `409 workout_start_time_taken`, and a set write answers `no_active_workout`. | tested | A workout ended on the phone is recognised without extra requests. |
-| `DELETE /workout/current` needs `startTime` in the JSON body (400 without it). | tested | The SDK docs say a DELETE has a body when `Content-Type` is set. Whether a watch really sends it is open, and discarding depends on it. |
+| `DELETE /workout/current` needs `startTime` in the JSON body (400 without it). | tested | A Connect IQ app sends the body only when the `Content-Type` header is set to `Communications.REQUEST_CONTENT_TYPE_JSON`; without it `startTime` goes into the address and the server answers 400. Tested in the simulator on fr965 and fenix6xpro: 200 and the workout is gone, a repeat gets `404 no_active_workout`. A real watch sends through the phone app, so it still has to show the same. |
 
 ## Architecture
 
@@ -279,7 +279,7 @@ Before a workout is opened in Liftosaur, live or by the upload, NextSet therefor
 week and day, and started between 3 hours before the watch's START and its Save: the upload waits and asks
 "Already in Liftosaur. Add it again?" Skip is preselected.
 
-This needs no live link. Today's app has the same gap, so the check can ship on its own before step 1.
+This needs no live link. Today's app has the same gap, so the check is built and tested on its own, before step 1.
 
 ## Step 2: take over sets and swapped exercises
 
@@ -393,7 +393,7 @@ phone does.
   workout in Liftosaur is not created twice.
 - **Summary:** the check mark as today.
 - **Phone setting "Live workout":** Off, Send sets, Send and receive. Read at START only, like Save Garmin
-  activity. Off in the first store version.
+  activity. Off in 0.8.0.
 - **Diagnostics:** "Live: open, 14 sets sent" or "Live: off, HTTP 400 missing_set_input".
 - **README:** Liftosaur shows its own rest timer for each set. If both alert, turn off its rest timer notification.
   Finishing on the phone can also save the workout to Apple Health; with Garmin Connect writing there too, it
@@ -443,6 +443,10 @@ flowchart LR
 Setting up the server takes a sparse clone, `bun install --ignore-scripts`, a copy of `localdomain.default.js`,
 `scripts/build-markdown.js`, and one bundle in which the phone app's native modules are replaced by the stubs
 Liftosaur ships in `src/utils/rnStubs`. A database delay is needed, or collisions never happen.
+
+The simulator refuses `http` addresses with -1001 until "Use Device HTTPS Requirements" is off. A script does that
+with the line `UseHttpsRequirements=0` in the simulator's `simulator.ini`, written while the simulator is closed.
+The bench adds it for its own run and takes it out again, all while it holds the simulator queue (`scripts/sim.sh`).
 
 Safety: the build script stops if `www.liftosaur.com` is still in the patched source. The bench creates its
 own account and key, so no real key is ever involved.
@@ -497,18 +501,23 @@ and phone.
 
 ## Release gates
 
-Every gate can be the last one. Nothing after it is needed for what is already released.
+The live workout goes into the store with 0.8.0 (decided 2026-12-30), together with the upload reminder, the round
+weight steps, the fix for days with 60 sets and the check for the same day twice. Until then every gate runs in
+the beta app.
 
 | Gate | Work | Done when |
 | --- | --- | --- |
-| **0 Facts** | Reach the local server from the simulator ("Use Device HTTPS Requirements" off); DELETE with a body; time, battery and free memory for about 20 replies on the FR965; how long the phone app takes to show a watch set while open, in the background and locked, and whether it alerts | All "to measure" entries have numbers |
-| **1 Harness** | Levels 2 to 5 against today's app; recordings for check 7 | Green, or its findings fixed; every broken build is caught |
-| **2 Send, beta** | Step 1 in the beta app | Scenarios and one overnight run green; five real workouts match in Liftosaur |
-| **3 Send, store** | Setting off by default | Four weeks without a related report or crash |
-| **4 Send by default** | New installs and updates send | |
-| **5 Take over, dry run** | Step 2 in the beta app: the merge runs but only notes in Diagnostics what it would change | Its notes match what was done on the phone in five workouts |
-| **6 Take over** | Step 2 for real, beta, then store with the setting | As gates 2 and 3 |
-| **7 Exercises** | Step 3, the same way | As gates 2 and 3 |
+| **0 Facts** | Done in the simulator: reach the local server, DELETE with a body. Open: the same DELETE on the FR965; time, battery and free memory for about 20 replies on the FR965; how long the phone app takes to show a watch set while open, in the background and locked, and whether it alerts | All "to measure" entries have numbers |
+| **1 Harness** | Levels 2 to 5 against today's app plus the fixes listed above; recordings for check 7 | Green, or its findings fixed; every broken build is caught |
+| **2 Send** | Step 1 in the beta app | Scenarios and one overnight run green; five real workouts match in Liftosaur |
+| **3 Take over, dry run** | Step 2 in the beta app: the merge runs but only notes in Diagnostics what it would change | Its notes match what was done on the phone in five workouts |
+| **4 Take over** | Step 2 for real, beta app | As gate 2 |
+| **5 Exercises** | Step 3, beta app | As gate 2 |
+| **6 Release 0.8.0** | All of it in the store, setting off by default | The usual release checks; with the setting off, check 7 is green on all three test watches |
+| **7 Send by default** | A later version | Four weeks without a related report or crash |
+
+If a gate fails or takes too long, 0.8.0 can still go out with the steps that passed. The setting then offers
+fewer choices, and nothing has to be taken out.
 
 Going back is always possible: the setting returns the app to today's behaviour, also for users with a
 problem. Records written with it on can still be read.
@@ -523,7 +532,7 @@ The design assumes the first answer. All of them can change without a rewrite.
 | Workout finished on the phone while the watch still runs | The finish screen opens with Save selected | The watch goes on until Save, and so does the Garmin activity |
 | A set ticked on the phone | No rest starts on the watch | Rest starts when the tick arrives |
 | Typed on the phone, not changed on the watch, START pressed on the watch | The typed value counts, even when the watch still showed the plan | The value on the watch counts |
-| The setting in the first store version | Off | Send sets |
+| The setting in 0.8.0 | Off | Send sets |
 
 ## Worth asking Liftosaur for
 
