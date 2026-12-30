@@ -1,0 +1,98 @@
+name: Something does not work
+description: A crash, a failed sync or upload, a wrong value, or a screen that looks wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Never post your Liftosaur API key** (`lftsk_…`) or your webhook address. Check photos and logs for them first.
+
+        Is there a code such as "HTTP 401" or "CIQ -400" on the watch? [Error codes](https://github.com/tristanmarl/NextSet/blob/main/docs/ERROR_CODES.md) explains what each one means.
+  - type: input
+    id: watch
+    attributes:
+      label: Watch
+      description: Model and size.
+      placeholder: Forerunner 255S
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Watch firmware
+      description: On most watches under Settings → System → About.
+      placeholder: "29.05"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics text
+      description: On the watch, open NextSet → Menu → Settings → Diagnostics. Type the text here or add a photo of the screen. It contains the NextSet version, the watch's part number and the last problem, not your key.
+      placeholder: "NextSet 0.7.0 006-B4315-00 · Last sync: Request failed: CIQ -400"
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: What you did step by step, what you expected, and what NextSet did instead. Include the exact message on the watch if there was one.
+    validations:
+      required: true
+  - type: dropdown
+    id: when
+    attributes:
+      label: When did it happen?
+      multiple: true
+      options:
+        - Entering or testing the key
+        - Syncing routines
+        - Starting a workout
+        - During a workout
+        - Saving or discarding a workout
+        - Uploading to Liftosaur
+        - The Garmin activity
+        - Webhook
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: again
+    attributes:
+      label: Does it happen again?
+      options:
+        - Every time
+        - Sometimes
+        - It happened once
+        - I have not tried again
+    validations:
+      required: true
+  - type: dropdown
+    id: phone
+    attributes:
+      label: Phone
+      options:
+        - iPhone
+        - Android
+    validations:
+      required: true
+  - type: textarea
+    id: program
+    attributes:
+      label: The exercise in your program
+      description: Only for a wrong weight, set or exercise. Paste the line of that exercise from your Liftosaur program.
+      placeholder: "Triceps Dip, Leverage Machine / 2x12"
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Crash log
+      description: Only if NextSet closed by itself or showed the "IQ!" icon. Connect the watch by USB, open `GARMIN/APPS/LOGS/CIQ_LOG.YML` and paste the part about NextSet. If the whole watch restarted, please mention that above.
+      render: yaml
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: My Liftosaur key and webhook address are not in this report.
+          required: true

@@ -1,0 +1,61 @@
+name: How NextSet runs on my watch
+description: Good or bad, every report helps. Only the Forerunner 965 has been used for real workouts so far.
+title: "Watch report: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        NextSet is built for more than 60 watches but was only tested on a real Forerunner 965. "Everything works" is a useful report too.
+
+        Did something break? Please use the form **Something does not work** instead.
+  - type: input
+    id: watch
+    attributes:
+      label: Watch
+      description: Model and size.
+      placeholder: fēnix 8 47 mm
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Watch firmware
+      description: On most watches under Settings → System → About.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: NextSet version
+      description: On the watch under NextSet → Menu → Settings → Diagnostics.
+      placeholder: "0.7.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: phone
+    attributes:
+      label: Phone
+      options:
+        - iPhone
+        - Android
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What worked?
+      description: Tick only what you tried yourself.
+      options:
+        - label: Test key says the key is fine
+        - label: Syncing the routines
+        - label: Logging a whole workout
+        - label: Changing a weight with hold UP
+        - label: Rest alerts can be felt
+        - label: The workout is in Liftosaur with the right sets and weights
+        - label: The activity is in Garmin Connect with heart rate
+        - label: Garmin Connect shows exercise, reps and weight per lap
+  - type: textarea
+    id: looks
+    attributes:
+      label: Anything that looks wrong or is hard to read?
+      description: A photo of the screen helps most. Check that your key is not in it.

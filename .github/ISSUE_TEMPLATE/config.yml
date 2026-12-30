@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: What does this error code mean?
+    url: https://github.com/tristanmarl/NextSet/blob/main/docs/ERROR_CODES.md
+    about: Explains the "HTTP" and "CIQ" codes NextSet shows.
+  - name: Questions about Liftosaur itself
+    url: https://www.liftosaur.com/doc/api
+    about: NextSet is unofficial. For programs, Premium and API keys, see Liftosaur's own help.

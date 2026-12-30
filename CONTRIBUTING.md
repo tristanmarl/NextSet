@@ -4,8 +4,8 @@ Thanks for helping. NextSet is a small hobby project, so short, focused changes 
 
 ## Ways to help
 
-- **Watch reports.** Only the Forerunner 965 has been used on real hardware. If you run NextSet on another watch, open an issue with the model, firmware version, NextSet version, and what worked or looked wrong (a photo of the screen helps).
-- **Bug reports.** Say what you did, what you expected and what happened. If NextSet crashed, connect the watch by USB and attach `GARMIN/APPS/LOGS/CIQ_LOG.YML`. If the whole watch restarted, also attach `GARMIN/DEBUG/err_log.bak`. **Never post your Liftosaur API key**; check logs and screenshots for it before attaching them.
+- **Watch reports.** Only the Forerunner 965 has been used on real hardware. If you run NextSet on another watch, fill in the form [How NextSet runs on my watch](https://github.com/tristanmarl/NextSet/issues/new?template=watch_report.yml), also when everything works.
+- **Bug reports.** Use the form [Something does not work](https://github.com/tristanmarl/NextSet/issues/new?template=bug_report.yml). It asks for the text from **Settings → Diagnostics**, which names the version, the watch and the last problem. If NextSet crashed, connect the watch by USB and attach `GARMIN/APPS/LOGS/CIQ_LOG.YML`. If the whole watch restarted, also attach `GARMIN/DEBUG/err_log.bak`. **Never post your Liftosaur API key**; check logs and screenshots for it before attaching them.
 - **Pull requests.** Bug fixes can go straight to a pull request. For a feature, either open an issue first to check the approach fits, or open a draft pull request with a prototype and we discuss it there.
 
 ## Development setup

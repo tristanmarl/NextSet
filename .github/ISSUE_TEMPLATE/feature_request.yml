@@ -1,0 +1,21 @@
+name: Idea
+description: Something NextSet should do or do differently.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is annoying or missing today?
+      description: Describe the moment in your workout, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: NextSet keeps to five buttons, one press per set and very little text on the screen. Ideas that fit that have the best chance.
+  - type: input
+    id: watch
+    attributes:
+      label: Watch
+      placeholder: Forerunner 965
