@@ -104,9 +104,9 @@ sim_start() {
 }
 
 # sim_run <log> <seconds> <pattern> <monkeydo arguments>: runs a program until its output matches.
-# 0: matched. 1: time is up. 2: there is no simulator (any more).
+# 0: matched. 1: no new output for that many seconds. 2: there is no simulator (any more).
 sim_run() {
-    local log="$1" limit="$2" pattern="$3" pid result=1 end
+    local log="$1" limit="$2" pattern="$3" pid result=1 end size=0 now
     shift 3
     monkeydo "$@" > "$log" 2>&1 &
     pid=$!
@@ -117,6 +117,8 @@ sim_run() {
             result=2
             break
         fi
+        now="$(wc -c < "$log")"
+        [ "$now" != "$size" ] && { size="$now"; end=$((SECONDS + limit)); }
         sleep 0.2
     done
     pkill -P "$pid" 2>/dev/null

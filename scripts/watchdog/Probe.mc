@@ -13,12 +13,16 @@ const VERSION = 1;
 
 // Built into a throwaway copy of the app by scripts/watchdog.sh; never part of a release.
 // Watchdog budget per step, with worst-case data. Each measurement: setup codes, each in a callback
-// of its own, then the measured code followed by a counting loop until the watchdog trips. The last
-// number printed is what was left of the budget. The app then dies; the next launch goes on.
+// of its own, then the measured code followed by a counting loop.
+// Exact: the loop runs until the watchdog trips. The last number printed is what was left of the
+// budget. The app then dies; the next launch goes on.
+// Quick (SPARE > 0): the loop uses SPARE percent of the budget. When the app survives that, the step
+// is below the limit and the next measurement follows in the same run. When it dies, the next
+// launch measures this step again, exactly and in a fresh app.
 class Probe {
     private var _timer as Timer.Timer;
     private var _m as Number = 0;
-    private var _q as Array = [];
+    private var _q as Array? = null;
     private var _c as SessionController? = null;
     private var _reply as Dictionary? = null;
     private var _routine as Dictionary? = null;
@@ -28,6 +32,9 @@ class Probe {
     private var _items as Array = [];
     // The measurements to run (probe.py fills it in); empty = all.
     private const ONLY = [] as Array<Number>;
+    // Percent of the budget to use up after a step (probe.py fills it in); 0 = measure exactly.
+    private const SPARE = 0;
+    private var _spare as Number = 0;
     private const EX = 10;
     private const SETS = 4;
     private const WU = 2;
@@ -144,7 +151,7 @@ class Probe {
             case 43: return ["noactive", "ctl", "days", "menuexercise"];
             // 44 = close: four uploads waiting, three stuck
             case 44: return ["noactive", "uploads4", "ctl", "close"];
-            // 45 = upload: history reply (after the preview, before the start)
+            // 45 = upload: check the history reply
             case 45: return ["noactive", "oneupload", "ctl", "pump", "reply1", "answer", "map", "replypast", "answer"];
         }
         return null;
@@ -165,18 +172,57 @@ class Probe {
         if (Application.Storage.getValue("probe.v") != VERSION) { Application.Storage.clearValues(); }
         Application.Storage.setValue("probe.v", VERSION);
         var at = Application.Storage.getValue("probe.m");
-        _m = at instanceof Number ? (at as Number) + 1 : 0;
-        while (ONLY.size() > 0 && plan(_m) != null && ONLY.indexOf(_m) < 0) { _m++; }
-        var p = plan(_m);
-        if (p == null) { System.println("ALL DONE"); return; }
-        _q = p as Array;
+        if (at instanceof Number && (at as Number) == 0) {
+            // Measurement 0 ends with a step that does nothing: what it left is the whole budget.
+            Application.Storage.setValue("probe.base", Application.Storage.getValue("probe.left"));
+        }
+        // Set while a quick measurement runs: the last launch died in it.
+        var open = Application.Storage.getValue("probe.open");
+        Application.Storage.deleteValue("probe.open");
+        if (open instanceof Number) {
+            begin(open as Number);
+        } else {
+            var base = Application.Storage.getValue("probe.base");
+            _spare = base instanceof Number ? (base as Number) * SPARE / 100 : 0;
+            begin(at instanceof Number ? (at as Number) + 1 : 0);
+        }
         _timer.start(method(:step), 50, true);
     }
 
+    private function begin(m as Number) as Void {
+        while (ONLY.size() > 0 && plan(m) != null && ONLY.indexOf(m) < 0) { m++; }
+        _m = m;
+        _q = plan(m);
+        // As in a new launch: nothing of the measurement before stays in memory.
+        if (_c != null) { (_c as SessionController).liftosaurSync().probeRelease(); }
+        _c = null;
+        getApp().probeController(null);
+        _reply = null;
+        _routine = null;
+        _items = [];
+        _d = 1;
+        _set = 0;
+        _warmup = 0;
+        _started = 0;
+        System.println("free " + System.getSystemStats().freeMemory / 1024 + " KB");
+        if (_spare > 0 && _q != null) { Application.Storage.setValue("probe.open", m); }
+    }
+
     public function step() as Void {
-        var code = _q[0] as String;
-        _q = _q.slice(1, null);
-        if (_q.size() > 0) {
+        if (_q == null) {
+            _timer.stop();
+            System.println("ALL DONE");
+            return;
+        }
+        var q = _q as Array;
+        if (q.size() == 0) {
+            Application.Storage.deleteValue("probe.open");
+            begin(_m + 1);
+            return;
+        }
+        var code = q[0] as String;
+        _q = q.slice(1, null);
+        if (q.size() > 1) {
             // Written first: a setup step that dies is not tried again.
             Application.Storage.setValue("probe.m", _m);
             System.println("# " + _m + " " + code);
@@ -187,14 +233,17 @@ class Probe {
         System.println("## " + _m + " " + code);
         var text = run(code);
         System.println("ok " + text);
-        burn();
+        burn(_spare);
+        System.println("fits " + _m);
     }
 
-    private function burn() as Void {
+    // Uses up the budget: this many rounds, or all that is left (0).
+    private function burn(rounds as Number) as Void {
         var n = 0;
-        while (true) {
+        while (rounds == 0 || n < rounds) {
             for (var i = 0; i < 50; i++) { n++; }
             System.println("left " + n);
+            Application.Storage.setValue("probe.left", n);
         }
     }
 

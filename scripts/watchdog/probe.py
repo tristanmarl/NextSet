@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Helper of scripts/watchdog.sh.
-build <checkout> <dir> [steps]: a copy of the app that runs Probe.mc instead of its own start;
-steps is a regular expression for the names of the steps to measure.
+build <checkout> <dir> <spare> [steps]: a copy of the app that runs Probe.mc instead of its own
+start; spare is the share of the budget a step must leave (0: measure exactly), steps a regular
+expression for the names of the steps to measure.
 report <log> <limit>: one line per step; exit 1 when a step is above the limit or did not finish."""
 import os
 import re
@@ -17,7 +18,7 @@ def names():
     return dict(re.findall(r'^\s*// (\d+) = (.*)$', open(os.path.join(HERE, "Probe.mc")).read(), re.M))
 
 
-def build(src, dst, steps):
+def build(src, dst, spare, steps):
     for name in ("source", "resources", "resources-launcher40", "monkey.jungle"):
         subprocess.check_call(["cp", "-R", os.path.join(src, name), dst])
     # Its own app id: the probe never touches the data of a NextSet in the simulator.
@@ -31,6 +32,7 @@ def build(src, dst, steps):
     probe = open(os.path.join(HERE, "Probe.mc")).read()
     # A new number clears the storage of the run before.
     probe = re.sub(r"const VERSION = \d+;", "const VERSION = %d;" % (int(time.time()) % 1000000000), probe)
+    probe = probe.replace("SPARE = 0;", "SPARE = %d;" % spare)
     if steps:
         only = [n for n, name in names().items() if name.startswith("seed") or re.search(steps, name)]
         probe = probe.replace("ONLY = [] as", "ONLY = [%s] as" % ", ".join(only))
@@ -50,7 +52,7 @@ def build(src, dst, steps):
          "            _controller = new SessionController(new EmptyStore());"),
         ("    public function onStart(",
          "    private var _probe as Probe? = null;\n"
-         "    public function probeController(c as SessionController) as Void { _controller = c; }\n"
+         "    public function probeController(c as SessionController?) as Void { _controller = c; }\n"
          "    // The real onStop, as a measured step.\n"
          "    public function probeClose() as Void { var p = _probe; _probe = null; onStop(null); _probe = p; }\n\n"
          "    public function onStart("),
@@ -72,42 +74,68 @@ def build(src, dst, steps):
             "    public function loadPair(domain as String) as Dictionary? { return null; }\n}\n")
     open(path, "w").write(app)
 
+    # The controller and the sync class hold each other, and Connect IQ never frees such a pair. The
+    # app makes only one; a quick run makes one per step and lets it go.
+    path = os.path.join(dst, "source/LiftosaurSync.mc")
+    sync = open(path).read()
+    held = "    private var _host as SessionController;\n"
+    if held not in sync:
+        sys.exit("LiftosaurSync.mc changed, adapt scripts/watchdog/probe.py: " + held.strip())
+    open(path, "w").write(sync.replace(held, held + "    public function probeRelease() as Void { "
+                                       "_host = (null as Object?) as SessionController; }\n", 1))
+
+
+def measurements(log):
+    """[number, its part of the output] in order; a run that ended in the middle keeps its error."""
+    parts = []
+    for run in open(log).read().split("--- run ")[1:]:
+        number = None
+        for line in run.splitlines()[1:]:
+            start = re.match(r"##? (\d+) ", line)
+            if start and start.group(1) != number:
+                number = start.group(1)
+                # The same number again: a quick measurement died and is repeated exactly.
+                if parts and parts[-1][0] == number:
+                    parts.pop()
+                parts.append([number, ""])
+            if number is not None:
+                parts[-1][1] += line + "\n"
+    return parts
+
 
 def report(log, limit):
     known = names()
     base, bad, done = None, 0, "ALL DONE" in open(log).read()
-    for run in open(log).read().split("--- run ")[1:]:
-        measured = re.search(r"^## (\d+) (.*)$", run, re.M)
-        finished = re.search(r"^ok (.*)$", run, re.M)
-        left = re.findall(r"^left (\d+)$", run, re.M)
-        error = re.search(r"^Error: (.*)$", run, re.M)
-        frames = [line.strip().split(" at ")[0][2:] for line in run.splitlines() if line.startswith("  - ")]
+    for number, text in measurements(log):
+        name = known.get(number, number)
+        finished = re.search(r"^ok (.*)$", text, re.M)
+        left = re.findall(r"^left (\d+)$", text, re.M)
+        error = re.search(r"^Error: (.*)$", text, re.M)
+        frames = [line.strip().split(" at ")[0][2:] for line in text.splitlines() if line.startswith("  - ")]
         left = int(left[-1]) if left else 0
-        if measured and base is None:
-            base = left or 1
-        if measured and finished:
+        # The result shows whether the step did its work ("true", an id, the next request).
+        if finished and "\nfits " in text:
+            print(" <%d%%   %-42s %s" % (limit, name, finished.group(1)[:60]))
+        elif finished and frames:
+            base = base or left or 1
             used = 100 - 100 * left // base
             bad += used > limit
-            # The result shows whether the step did its work ("true", an id, the next request).
-            print("%3d%% %s %-42s %s" % (used, "!" if used > limit else " ",
-                  known.get(measured.group(1), measured.group(2)), finished.group(1)[:60]))
+            print("%4d%% %s %-42s %s" % (used, "!" if used > limit else " ", name, finished.group(1)[:60]))
         elif frames:
-            setup = re.findall(r"^# (\d+) (.*)$", run, re.M)
-            number, code = measured.groups() if measured else (setup[-1] if setup else ("?", "?"))
             bad += 1
-            print("OVER ! %s, in %s: %s (%s)" % (known.get(number, number), code,
-                  error.group(1) if error else "stopped", " < ".join(frames[:4])))
-        elif measured or "\n# " in run:
+            code = re.findall(r"^##? \d+ (.*)$", text, re.M)[-1]
+            print("OVER ! %s, in %s: %s (%s)" % (name, code, error.group(1) if error else "stopped",
+                                                 " < ".join(frames[:4])))
+        else:
             # The simulator went away or did not answer in the middle of a step.
-            number = measured.group(1) if measured else re.findall(r"^# (\d+) ", run, re.M)[-1]
             bad += 1
-            print("LOST ! %s: not measured" % known.get(number, number))
+            print("LOST ! %s: not measured" % name)
     if not done:
         print("not finished")
     sys.exit(1 if bad or not done else 0)
 
 
 if sys.argv[1] == "build":
-    build(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "")
+    build(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5] if len(sys.argv) > 5 else "")
 else:
     report(sys.argv[2], int(sys.argv[3]))

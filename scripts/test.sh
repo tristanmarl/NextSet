@@ -32,7 +32,7 @@ for attempt in 1 2 3; do
     sim_run "$LOG" "$TIMEOUT" "^PASSED (\|^FAILED (" "$PRG" "$DEVICE" -t "$@"
     case $? in
         0) break ;;
-        1) echo "no answer within ${TIMEOUT} s, try $attempt" >&2; [ "$attempt" = 2 ] && break ;;
+        1) echo "no answer for ${TIMEOUT} s, try $attempt" >&2; [ "$attempt" = 2 ] && break ;;
         2) echo "the simulator was closed or crashed, try $attempt" >&2 ;;
     esac
 done
