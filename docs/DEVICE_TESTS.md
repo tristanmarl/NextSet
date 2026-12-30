@@ -51,6 +51,6 @@ Largest day: 10 exercises with 4 sets each, 2 warmups on 3 of them (memory) or o
 | Free memory required before a sync request (`LiftosaurLogic.SYNC_NEED_DAY`) | 112 640 bytes |
 | Estimated free memory on a 512 KB fr255 with 8 full days | 230 to 250 KB |
 | Watchdog limit per callback | 120 000 bytecodes on fr255 and fr255s, 240 000 on the other 65 watches |
-| Heaviest steps on fr255s, share of that limit | mapping an upload 72 %, opening the app during a full workout with 3 uploads waiting 62 %, saving 53 %, START 52 %, checking a day reply 29 % |
+| Heaviest steps on fr255s, share of that limit | mapping an upload with its warmups 70 % (94 % with 20 sets added on the watch), opening the app during a full workout with 3 uploads waiting 65 %, saving 53 %, START 52 %, checking a day reply 29 % |
 
 Measure the watchdog with `scripts/watchdog.sh`. It runs with Save Garmin activity off, so FIT recording is not included. The simulator does not show the memory the firmware needs to parse a reply.

@@ -406,6 +406,7 @@ module WorkoutTests {
         var setsSaved = fixtureQueueUpload(setsStore, setsJob);
         var setsController = new SessionController(setsStore);
         setsController.handleApiResponse("upload_sets", "sets-session", 200, null);
+        SyncStageTests.syncSettle(setsController);
         var setsAfter = setsStore.loadUpload("sets-session") as Dictionary;
         var setsQueue = setsStore.loadUploadQueue() as Array;
 

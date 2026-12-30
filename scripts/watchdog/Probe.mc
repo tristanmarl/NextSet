@@ -24,6 +24,7 @@ class Probe {
     private var _routine as Dictionary? = null;
     private var _d as Number = 1;
     private var _set as Number = 0;
+    private var _warmup as Number = 0;
     private var _items as Array = [];
     // The measurements to run (probe.py fills it in); empty = all.
     private const ONLY = [] as Array<Number>;
@@ -41,6 +42,7 @@ class Probe {
             "start", "start", "start"] as Array;
         var full = ["noactive", "ctl", "days", "start", "start", "start", "start", "start", "start"] as Array;
         for (var i = 0; i < EX * SETS; i++) { full.add("log"); }
+        for (var i = 0; i < EX * WU; i++) { full.add("logwarmup"); }
         var end = ["fullactive", "ctl", "finish", "fin", "fin", "fin", "fin", "fin"] as Array;
         var endLost = ["fullactive", "ctl", "droplast", "finish", "fin", "fin", "fin", "fin", "fin",
             "fin", "fin"] as Array;
@@ -124,7 +126,7 @@ class Probe {
             case 34: return upload(2);
             // 35 = upload: map the start
             case 35: return upload(3);
-            // 36 = upload: sets reply
+            // 36 = upload: save after the sets reply
             case 36: return upload(4);
             // 37 = upload: finish reply
             case 37: return upload(5);
@@ -144,11 +146,13 @@ class Probe {
         return null;
     }
 
-    // The upload of one job: preview reply (web), its step, start reply, its step, sets reply.
+    // The upload of one job: preview reply (web), its step, start reply, its step, sets reply with
+    // its step, finish reply.
     // n = how many of the stages after the preview reply are part of the measurement.
     private function upload(n as Number) as Array {
         var q = ["noactive", "oneupload", "ctl", "pump", "reply1", "answer"] as Array;
-        var more = [["map"], ["reply1", "answer"], ["map"], ["reply1", "answer"], ["answer"]] as Array;
+        var more = [["map"], ["reply1", "answer"], ["map"], ["replydone", "answer", "map"],
+            ["answer"]] as Array;
         for (var i = 0; i < n; i++) { q.addAll(more[i] as Array); }
         return q;
     }
@@ -250,6 +254,24 @@ class Probe {
         }
         if (code.equals("reply")) { _reply = reply(_d); return ""; }
         if (code.equals("reply1")) { _reply = reply(1); return ""; }
+        if (code.equals("replydone")) {
+            // The answer to /workout/sets: every set comes back with its completed values.
+            var whole = reply(1);
+            var done = ((whole["data"] as Dictionary)["workout"] as Dictionary)["entries"] as Array;
+            for (var i = 0; i < done.size(); i++) {
+                var entry = done[i] as Dictionary;
+                var rows = [] as Array;
+                rows.addAll(entry["sets"] as Array);
+                rows.addAll(entry["warmupSets"] as Array);
+                for (var s = 0; s < rows.size(); s++) {
+                    var row = rows[s] as Dictionary;
+                    row["completed"] = {"reps" => 10, "repsLeft" => null, "weight" => "60kg",
+                        "rpe" => null, "setTimer" => null, "setTimerLeft" => null};
+                }
+            }
+            _reply = whole;
+            return "";
+        }
         if (code.equals("check")) { return Catalog.checkReply(_reply).toString(); }
         if (code.equals("project")) {
             _routine = Catalog.projectChecked(_reply, 1, _d);
@@ -345,6 +367,13 @@ class Probe {
             var n = code.equals("log40") ? EX * SETS - 1 : _set;
             _set++;
             return c.completeDraft((ex[n / SETS] as Dictionary)["entryId"] as String, n % SETS, 1790752200 + n * 60).toString();
+        }
+        if (code.equals("logwarmup")) {
+            var all = c.session()["exercises"] as Array;
+            var w = _warmup;
+            _warmup++;
+            return c.completeDraft((all[w / WU] as Dictionary)["entryId"] as String,
+                Model.WARMUP_BASE + w % WU, 1790755000 + w).toString();
         }
         if (code.equals("finish")) { return c.finish("completed", 1790756000).toString() + " " + c.retryFinalization(); }
         if (code.equals("fin")) {

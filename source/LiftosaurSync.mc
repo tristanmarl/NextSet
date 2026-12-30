@@ -1856,11 +1856,15 @@ class LiftosaurSync {
         }
         if (ok && uploadId != null && (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW) ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
-            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS))) {
-            // Checking the reply and mapping the job onto it are too much for one callback.
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS))) {
+            // Checking the reply and mapping the job onto it are too much for one callback. The
+            // sets reply is not read, but as large (every set with its values): the job is saved
+            // once it is gone, both together do not fit the 512 KB of an fr255.
             _mapPurpose = purpose;
             _mapUploadId = uploadId;
-            _mapReply = Model.validLiftosaurWorkout(data) ? data : null;
+            _mapReply = !Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS) &&
+                Model.validLiftosaurWorkout(data) ? data : null;
             scheduleAsyncWork();
             return;
         }
@@ -1892,15 +1896,7 @@ class LiftosaurSync {
                 noWorkoutOpen(purpose, responseCode));
             return;
         }
-        if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS)) {
-            var done = UploadLogic.setsDone(job as Dictionary);
-            (done as Dictionary).remove("lastError");
-            if (!_store.saveUploadChecked(done as Dictionary)) {
-                _uploadRequested = false;
-                _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
-                return;
-            }
-        } else if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_FINISH)) {
+        if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_FINISH)) {
             markUploadDone(uploadId as String, job as Dictionary);
             return;
         }
@@ -1909,8 +1905,8 @@ class LiftosaurSync {
         pumpAsyncWork();
     }
 
-    // The staged half of a preview or start reply. The reply was checked in the web callback
-    // (null: rejected), and the job is validated by its load.
+    // The staged half of a preview, start or sets reply. A preview or start reply was checked in
+    // the web callback (null: rejected), and the job is validated by its load.
     private function mapUploadReply() as Void {
         var purpose = _mapPurpose;
         var id = _mapUploadId as String;
@@ -1923,6 +1919,19 @@ class LiftosaurSync {
             _uploadRequested = false;
             _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
             WatchUi.requestUpdate();
+            return;
+        }
+        if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS)) {
+            var done = UploadLogic.setsDone(job as Dictionary);
+            done.remove("lastError");
+            if (!_store.saveUploadChecked(done)) {
+                _uploadRequested = false;
+                _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
+                return;
+            }
+            _host.setErrorCode(Err.NONE);
+            WatchUi.requestUpdate();
+            pumpAsyncWork();
             return;
         }
         var preview = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW);

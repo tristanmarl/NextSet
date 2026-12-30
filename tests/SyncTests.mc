@@ -84,6 +84,7 @@ module SyncTests {
         SyncStageTests.syncSettle(controller);
         var afterStart = store.loadUpload("session-1") as Dictionary;
         controller.handleApiResponse(Liftosaur.REQ_UPLOAD_SETS, "session-1", 200, null);
+        SyncStageTests.syncSettle(controller);
         var afterSets = (store.loadUpload("session-1") as Dictionary)["state"];
         controller.handleApiResponse(Liftosaur.REQ_UPLOAD_FINISH, "session-1", 200, null);
         var statuses = controller.uploadStatuses();
