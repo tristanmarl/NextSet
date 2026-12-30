@@ -24,6 +24,7 @@ module BreadcrumbTests {
             Breadcrumb.format(["x", 1, 1, 1]) == null, "a cleared or malformed crumb formats to null");
         var ok5 = WorkoutTests.check(logger, Breadcrumb.stepForPurpose(Liftosaur.REQ_SYNC_DAY) == 3 &&
             Breadcrumb.stepForPurpose(Liftosaur.REQ_UPLOAD_FINISH) == 9 &&
+            Breadcrumb.stepForPurpose(Liftosaur.REQ_UPLOAD_HISTORY) == 7 &&
             Breadcrumb.stepForPurpose(Liftosaur.REQ_KEY_TEST) == 0, "web purposes map to step codes");
         var ok6 = WorkoutTests.check(logger, Breadcrumb.versionCode("0.5.0") == 500 && Breadcrumb.versionCode("1.12.3") == 11203,
             "version string becomes a Number");

@@ -142,15 +142,18 @@ class Probe {
             case 43: return ["noactive", "ctl", "days", "menuexercise"];
             // 44 = close: four uploads waiting, three stuck
             case 44: return ["noactive", "uploads4", "ctl", "close"];
+            // 45 = upload: history reply (after the preview, before the start)
+            case 45: return ["noactive", "oneupload", "ctl", "pump", "reply1", "answer", "map", "replypast", "answer"];
         }
         return null;
     }
 
     // The upload of one job: preview reply (web), its step, start reply, its step, sets reply.
+    // "nopast" answers the history check in between, unmeasured.
     // n = how many of the stages after the preview reply are part of the measurement.
     private function upload(n as Number) as Array {
         var q = ["noactive", "oneupload", "ctl", "pump", "reply1", "answer"] as Array;
-        var more = [["map"], ["reply1", "answer"], ["map"], ["reply1", "answer"], ["answer"]] as Array;
+        var more = [["map"], ["nopast", "reply1", "answer"], ["map"], ["reply1", "answer"], ["answer"]] as Array;
         for (var i = 0; i < n; i++) { q.addAll(more[i] as Array); }
         return q;
     }
@@ -377,6 +380,22 @@ class Probe {
             sync.onApiReply(200, _reply, sync.requestNumber());
             _reply = null;
             return before + " -> " + sync.requestPurpose() + " " + c.errorMessage();
+        }
+        if (code.equals("nopast")) {
+            sync.onApiReply(200, {"data" => {"records" => []}}, sync.requestNumber());
+            return sync.requestPurpose() + "";
+        }
+        if (code.equals("replypast")) {
+            // Three long records with notes; none is this day, so all are read and the start follows.
+            var lines = "";
+            for (var i = 0; i < 40; i++) { lines += "\n  Bench Press, Barbell / 4x10 60kg / warmup: 1x5 20kg / target: 4x10 60kg 120s"; }
+            var past = [] as Array;
+            for (var i = 1; i < 4; i++) {
+                past.add({"id" => 1790752141000l - i * 1000, "text" => "// felt heavy\n2026-09-21 / program: \"P\" / " +
+                    "dayName: \"D\" / week: 1 / dayInWeek: 9 / exercises: {" + lines});
+            }
+            _reply = {"data" => {"records" => past, "hasMore" => true}};
+            return "";
         }
         if (code.equals("async")) { sync.continueAsyncWork(); return sync.requestPurpose() + " " + c.errorMessage(); }
         if (code.equals("history")) { _items = c.historySessions(); return _items.size().toString(); }

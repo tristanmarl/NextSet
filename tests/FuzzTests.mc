@@ -518,11 +518,13 @@ module FuzzTests {
     (:test)
     function testFuzzUploadResponseHandlers(logger as Test.Logger) as Boolean {
         Fuzz.failures = 0;
-        var purposes = [Liftosaur.REQ_UPLOAD_PREVIEW, Liftosaur.REQ_UPLOAD_START, Liftosaur.REQ_UPLOAD_RESUME_SETS,
+        var purposes = [Liftosaur.REQ_UPLOAD_PREVIEW, Liftosaur.REQ_UPLOAD_HISTORY,
+                Liftosaur.REQ_UPLOAD_START, Liftosaur.REQ_UPLOAD_RESUME_SETS,
             Liftosaur.REQ_UPLOAD_SETS,
             Liftosaur.REQ_UPLOAD_FINISH, Liftosaur.REQ_KEY_TEST];
         var job = FuzzKit.fuzzJob("weight", false);
         var reply = Phase2Tests.phase2ApiWorkout("DayBx", job["startTime"] as Long, "Row", false, false, "p");
+        var past = SameDayTests.history([SameDayTests.phoneRecord()]);
         var conflict = {"error" => {"code" => Liftosaur.ERR_ALREADY_ACTIVE, "message" => "open"}};
         var store = new UploadStoreTests.UploadMemoryStore();
         var controller = new SessionController(store);
@@ -535,7 +537,8 @@ module FuzzTests {
             var purpose = purposes[Fuzz.rand(purposes.size())] as String;
             var code = Fuzz.rand(3) == 0 ? FuzzKit.fuzzResponseCode() : 200;
             var data = Fuzz.rand(10) == 0 ? Fuzz.junk() :
-                Fuzz.mutated(code == 409 ? conflict : reply, Fuzz.rand(4));
+                Fuzz.mutated(code == 409 ? conflict : (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_HISTORY) ?
+                    past : reply), Fuzz.rand(4));
             try {
                 Fuzz.go("UploadResponseHandlers");
                 if (Fuzz.rand(2) == 0) {
@@ -726,7 +729,8 @@ module FuzzTests {
             }
         }
         var kinds = [FuzzKit.fuzzJob("weight", false), FuzzKit.fuzzJob("timed", true)];
-        var purposesUp = [Liftosaur.REQ_UPLOAD_PREVIEW, Liftosaur.REQ_UPLOAD_START, Liftosaur.REQ_UPLOAD_RESUME_SETS,
+        var purposesUp = [Liftosaur.REQ_UPLOAD_PREVIEW, Liftosaur.REQ_UPLOAD_HISTORY,
+                Liftosaur.REQ_UPLOAD_START, Liftosaur.REQ_UPLOAD_RESUME_SETS,
             Liftosaur.REQ_UPLOAD_SETS,
             Liftosaur.REQ_UPLOAD_FINISH];
         var states = [Liftosaur.STATE_START, Liftosaur.STATE_SETS, Liftosaur.STATE_FINISH, Liftosaur.STATE_BLOCKED];

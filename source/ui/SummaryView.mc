@@ -56,7 +56,9 @@ class SummaryView extends WatchUi.View {
             // The long text only where the round screen is wide enough at this height.
             var dy = y - h / 2;
             var half = Math.sqrt((h * h / 4 - dy * dy).toFloat()).toNumber();
-            if (dc.getTextWidthInPixels(label, caption) + 8 > half * 2) {
+            if (getApp().controller().summarySameDay() != null) {
+                label = "START: Choose";
+            } else if (dc.getTextWidthInPixels(label, caption) + 8 > half * 2) {
                 label = "START: Sync";
             }
             dc.drawText(dc.getWidth() / 2, y, caption, label,
@@ -198,8 +200,13 @@ class SummaryDelegate extends KeyDelegate {
         if (unresolvedActivity()) {
             Navigator.activityResultActions();
         } else if (controller.syncActionable()) {
-            controller.retryUploads();
-            WatchUi.requestUpdate();
+            var sameDay = controller.summarySameDay();
+            if (sameDay != null) {
+                Navigator.askSameDay(sameDay, false);
+            } else {
+                controller.retryUploads();
+                WatchUi.requestUpdate();
+            }
         } else if (!controller.uploading()) {
             Navigator.exitApp();
         }

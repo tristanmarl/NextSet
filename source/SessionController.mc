@@ -477,6 +477,24 @@ class SessionController {
         return _sync.stuckUploadName();
     }
 
+    // Id of the stuck upload while it waits for the answer to "Already in Liftosaur".
+    public function sameDayUpload() as String? {
+        return _sync.sameDayUpload();
+    }
+
+    // The same for the workout on the summary.
+    public function summarySameDay() as String? {
+        if (_session == null || _errorCode != Err.WORKOUT_UPLOAD_SAME_DAY) {
+            return null;
+        }
+        var id = (_session as Dictionary)["id"] as String;
+        return _sync.asksSameDay(id) ? id : null;
+    }
+
+    public function answerSameDay(id as String, add as Boolean) as Boolean {
+        return _sync.answerSameDay(id, add);
+    }
+
     public function uploadQueueDamaged() as Boolean {
         return _sync.uploadQueueDamaged();
     }

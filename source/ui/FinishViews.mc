@@ -137,6 +137,13 @@ class ConfirmAction {
         return 1;
     }
 
+    // START on the first choice.
+    public function keep() as Void {
+        for (var i = 0; i < keepPops(); i++) {
+            WatchUi.popView(WatchUi.SLIDE_DOWN);
+        }
+    }
+
     public function run() as Void {
     }
 }
@@ -213,6 +220,37 @@ class QueueAction extends ConfirmAction {
             controller.skipUpload();
         // Also leave the parent menu so Home shows the result.
         WatchUi.popView(WatchUi.SLIDE_DOWN);
+        if (!done) {
+            Navigator.feedback("Could not change the upload queue");
+        }
+    }
+}
+
+// "Already in Liftosaur": both choices answer; BACK leaves the upload waiting.
+class SameDayAction extends ConfirmAction {
+    private var _id as String;
+    private var _fromMenu as Boolean;
+
+    public function initialize(id as String, fromMenu as Boolean) {
+        ConfirmAction.initialize();
+        _id = id;
+        _fromMenu = fromMenu;
+    }
+
+    public function keep() as Void {
+        answer(false);
+    }
+
+    public function run() as Void {
+        answer(true);
+    }
+
+    private function answer(add as Boolean) as Void {
+        WatchUi.popView(WatchUi.SLIDE_DOWN);
+        var done = getApp().controller().answerSameDay(_id, add);
+        if (_fromMenu) {
+            WatchUi.popView(WatchUi.SLIDE_DOWN);
+        }
         if (!done) {
             Navigator.feedback("Could not change the upload queue");
         }
@@ -299,9 +337,7 @@ class ConfirmDelegate extends KeyDelegate {
             return true;
         }
         if (_view.selected == 0) {
-            for (var i = 0; i < _action.keepPops(); i++) {
-                WatchUi.popView(WatchUi.SLIDE_DOWN);
-            }
+            _action.keep();
             return true;
         }
         _action.run();

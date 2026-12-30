@@ -82,7 +82,7 @@ module QueueTests {
         return {"error" => {"code" => "invalid_input", "message" => "x"}};
     }
 
-    // A job that still has to start: preview, start, sets, finish.
+    // A job that still has to start: preview, history check, start, sets, finish.
     function startJob(id as String) as Dictionary {
         var job = UploadLogic.makeJob(Phase2Tests.phase2UploadSession("weight", false, 1790752141,
             1790752201)) as Dictionary;
@@ -158,6 +158,7 @@ module QueueTests {
         var controller = fake(store);
         controller.retryUploads();
         reply(controller, 200, matchingReply());
+        reply(controller, 200, SameDayTests.history([]));
         var started = asking(controller, Liftosaur.REQ_UPLOAD_START, "s-one");
         reply(controller, 422, {"error" => {"code" => "program_error", "message" => "x"}});
         var next = asking(controller, Liftosaur.REQ_UPLOAD_FINISH, "s-two");
@@ -170,6 +171,7 @@ module QueueTests {
         var controller = fake(store);
         controller.retryUploads();
         reply(controller, 200, matchingReply());
+        reply(controller, 200, SameDayTests.history([]));
         reply(controller, -402, null);
         var stopped = idle(controller) && controller.errorCode() == Err.WORKOUT_UPLOAD_RESPONSE_TOO_LARGE;
         return WorkoutTests.check(logger, stopped && secondUntouched(store),
@@ -211,6 +213,7 @@ module QueueTests {
         var controller = fake(store);
         controller.retryUploads();
         reply(controller, 200, matchingReply());
+        reply(controller, 200, SameDayTests.history([]));
         var started = asking(controller, Liftosaur.REQ_UPLOAD_START, "s-one");
         reply(controller, 200, ProbeTests.dayReply("Other", 1, 1, "m"));
         var stopped = idle(controller) && controller.errorCode() == Err.WORKOUT_UPLOAD_MAPPING;
@@ -261,8 +264,10 @@ module QueueTests {
             Err.WORKOUT_UPLOAD_RESPONSE_TOO_LARGE;
         var key = LiftosaurLogic.uploadErrorCode({"state" => "start", "lastError" => "http-401"}) ==
             Err.LIFTOSAUR_UNAUTHORIZED;
+        var same = LiftosaurLogic.uploadErrorCode({"state" => "start", "lastError" => "same_day"}) ==
+            Err.WORKOUT_UPLOAD_SAME_DAY;
         var blocked = LiftosaurLogic.uploadErrorCode({"state" => "blocked"}) == Err.WORKOUT_UPLOAD_BLOCKED;
-        return WorkoutTests.check(logger, none && tooLarge && key && blocked, "job errors map to Err codes");
+        return WorkoutTests.check(logger, none && tooLarge && key && same && blocked, "job errors map to Err codes");
     }
 
     (:test)

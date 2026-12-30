@@ -198,6 +198,49 @@ module UploadLogic {
             "dayInWeek" => routine["dayInWeek"], "startTime" => job["startTime"]};
     }
 
+    // Before a workout is opened: the newest records that started before this one ended ("cursor"
+    // is exclusive), so later workouts, also those of other queued jobs, do not hide them. As text:
+    // it goes into the url.
+    const HISTORY_RECORDS = 3;
+
+    function historyQuery(job as Dictionary) as Dictionary {
+        return {"limit" => HISTORY_RECORDS, "cursor" => ((job["endTime"] as Long) + 1).toString()};
+    }
+
+    // Started up to this long before the watch's START, a record is the same training.
+    const SAME_DAY_BEFORE_MS = 10800000;
+
+    // Whether Liftosaur already has the job's day from somewhere else (ticked on the phone while
+    // the watch logged it): same program, week and day, started from 3 hours before the workout
+    // until its end. A record's id is its start time; our own start time is our own upload. body
+    // is {"records": [{"id", "text"}]}; programName comes from the preview (a job knows only the
+    // program's id, a record only its name), null = not compared.
+    function sameDayRecorded(job as Dictionary, programName as Object?, body as Dictionary?) as Boolean {
+        var records = body == null ? null : body["records"];
+        var routine = job["routine"] as Dictionary;
+        var start = job["startTime"] as Long;
+        var end = job["endTime"] as Long;
+        for (var i = 0; records instanceof Array && i < (records as Array).size(); i++) {
+            var record = (records as Array)[i];
+            if (!(record instanceof Dictionary) || !((record as Dictionary)["text"] instanceof String)) {
+                continue;
+            }
+            var at = Model.epochMillis((record as Dictionary)["id"]);
+            if (at == null || at == start || at < start - SAME_DAY_BEFORE_MS || at > end) {
+                continue;
+            }
+            // `<date> / program: "P" / dayName: "D" / week: 1 / dayInWeek: 2 / duration: ...`
+            var text = (record as Dictionary)["text"] as String;
+            if (text.find(" / week: " + routine["week"].toString() + " / dayInWeek: " +
+                    routine["dayInWeek"].toString() + " / ") != null &&
+                (!(programName instanceof String) ||
+                    text.find(" / program: \"" + (programName as String) + "\" / ") != null)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function setsDone(job as Dictionary) as Dictionary {
         var next = SessionLogic.copyDictionary(job);
         next["state"] = Liftosaur.STATE_FINISH;

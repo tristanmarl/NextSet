@@ -34,6 +34,7 @@ module Liftosaur {
     const REQ_SYNC_DAY = "sync_day";
     const REQ_KEY_TEST = "key_test";
     const REQ_UPLOAD_PREVIEW = "upload_preview";
+    const REQ_UPLOAD_HISTORY = "upload_history";
     const REQ_UPLOAD_START = "upload_start";
     const REQ_UPLOAD_RESUME_SETS = "upload_resume_sets";
     const REQ_UPLOAD_SETS = "upload_sets";
@@ -44,6 +45,7 @@ module Liftosaur {
 
     // Job "lastError" values and Liftosaur error codes.
     const ERR_PROGRAM_CHANGED = "program_changed";
+    const ERR_SAME_DAY = "same_day";
     const ERR_PROGRAM_ERROR = "program_error";
     const ERR_ALREADY_ACTIVE = "workout_already_active";
     const ERR_START_TIME_TAKEN = "workout_start_time_taken";

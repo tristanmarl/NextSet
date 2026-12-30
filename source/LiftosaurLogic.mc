@@ -171,6 +171,9 @@ module LiftosaurLogic {
         if (Model.sameString(error, Liftosaur.ERR_PROGRAM_CHANGED)) {
             return Err.WORKOUT_UPLOAD_MAPPING;
         }
+        if (Model.sameString(error, Liftosaur.ERR_SAME_DAY)) {
+            return Err.WORKOUT_UPLOAD_SAME_DAY;
+        }
         if (Model.sameString(job["state"], Liftosaur.STATE_BLOCKED)) {
             return Err.WORKOUT_UPLOAD_BLOCKED;
         }

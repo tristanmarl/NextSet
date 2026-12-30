@@ -154,10 +154,12 @@ module LightReadTests {
         sync.pauseForWorkout();
         var kept = sync.pendingSteps() == 1;
         sync.continueAsyncWork();
+        var checks = QueueTests.asking(controller, Liftosaur.REQ_UPLOAD_HISTORY, "s-one");
+        QueueTests.reply(controller, 200, SameDayTests.history([]));
         var job = UploadMaps.withStartedWorkout(QueueTests.startJob("s-two"), QueueTests.matchingReply());
         var valid = WorkoutTests.check(logger, Model.validUpload(job), "a mapped job is a valid job");
-        return valid && WorkoutTests.check(logger, waiting && busy && still && kept &&
+        return valid && WorkoutTests.check(logger, waiting && busy && still && kept && checks &&
             QueueTests.asking(controller, Liftosaur.REQ_UPLOAD_START, "s-one"),
-            "mapped by the step, then the start request");
+            "mapped by the step, then the history and the start request");
     }
 }
