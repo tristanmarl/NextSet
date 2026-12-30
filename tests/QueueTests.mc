@@ -305,4 +305,53 @@ module QueueTests {
         var cleared = LiftosaurLogic.loadUploadProblem() == null && controller.infoNotice() == null;
         return WorkoutTests.check(logger, cleared, "a complete upload clears it") && ok;
     }
+
+    // The job waits for a retry, also after a relaunch, and the queue neither skips nor moves on.
+    function waitsForRetry(controller as SessionController,
+                           store as UploadStoreTests.UploadMemoryStore) as Boolean {
+        var job = store.loadUpload("s-one") as Dictionary;
+        var retried = LiftosaurLogic.retryableError(job["lastError"]);
+        var notice = controller.errorCode() == Err.NO_RESPONSE_WILL_RETRY;
+        var held = idle(controller) && secondUntouched(store);
+        return retried && notice && held;
+    }
+
+    (:test)
+    function testUnreadableUploadReplyIsRetried(logger as Test.Logger) as Boolean {
+        // Replies before the unreadable one, per case: preview, start, resume.
+        var ok = true;
+        var codes = [200, -400];
+        for (var c = 0; c < codes.size(); c++) {
+            for (var i = 0; i < 3; i++) {
+                var first = i == 2 ? setsJob("s-one") : startJob("s-one");
+                var store = queueStore([first, startJob("s-two")]);
+                var controller = fake(store);
+                controller.retryUploads();
+                if (i == 1) {
+                    reply(controller, 200, matchingReply());
+                    reply(controller, 200, SameDayTests.history([]));
+                }
+                reply(controller, codes[c] as Number, null);
+                ok = WorkoutTests.check(logger, waitsForRetry(controller, store),
+                    "unreadable reply " + codes[c] + ", case " + i) && ok;
+            }
+        }
+        // -400 to the two writes: retried, not applied and not final.
+        var states = [Liftosaur.STATE_SETS, Liftosaur.STATE_FINISH];
+        for (var i = 0; i < states.size(); i++) {
+            var first = setsJob("s-one");
+            first["state"] = states[i];
+            var store = queueStore([first, startJob("s-two")]);
+            var controller = fake(store);
+            controller.retryUploads();
+            if (i == 0) {
+                reply(controller, 200, matchingReply());
+            }
+            reply(controller, -400, null);
+            var kept = Model.sameString((store.loadUpload("s-one") as Dictionary)["state"], states[i]);
+            ok = WorkoutTests.check(logger, kept && waitsForRetry(controller, store),
+                "-400 on " + (states[i] as String)) && ok;
+        }
+        return ok;
+    }
 }

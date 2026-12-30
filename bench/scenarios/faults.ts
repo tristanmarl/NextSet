@@ -5,7 +5,6 @@ import type { Scenario, Step } from "./types";
 
 // Err in source/ErrorCodes.mc.
 const UNAUTHORIZED = 41;
-const UPLOAD_FAILED = 47;
 const TOO_LARGE = 55;
 
 const fault = (name: string, request: string, what: string, after: Step[], expect: Expect): Scenario => ({
@@ -28,14 +27,8 @@ export const faultScenarios: Scenario[] = [
     ...done,
     requests: { "POST /workout/sets": 2, "POST /workout/start": 2 },
   }),
-  // A reply that cannot be read is final: the lifter tries again from the summary.
-  {
-    ...fault("start-cut", "POST /workout/start", "cut", [...until(UPLOAD_FAILED), ["key", "start"], ...uploaded], {
-      ...done,
-      requests: { "POST /workout/start": 2 },
-    }),
-    known: 'an empty 200 reply to /workout/start reads as "Program changed" and stops the queue although the workout is open',
-  },
+  // A cut reply counts as none: the start is sent again and answers with the open workout.
+  fault("start-cut", "POST /workout/start", "cut", uploaded, { ...done, requests: { "POST /workout/start": 2 } }),
   // Too large counts as done for the two writes whose reply is not needed.
   fault("sets-toobig", "POST /workout/sets", "toobig", uploaded, done),
   fault("finish-nomemory", "POST /workout/finish", "nomemory", uploaded, done),

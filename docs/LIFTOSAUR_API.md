@@ -39,6 +39,8 @@ Writes are idempotent by `startTime`, so a job interrupted at any step retries s
 | -104 (no phone link) | "Phone not connected", retried the same way |
 | HTTP 400, 401, 403, 404, 409, 422; CIQ -102, -200..-202, -400, -401, -402, -403, -1000..-1002 | final (the server or the request would answer the same); 404 `day_not_found` after day 1 ends the sync probe, 409 `workout_already_active` blocks an upload |
 
+An upload reply nobody can read (CIQ -400 on preview, start, resume, sets or finish; HTTP 200 with no body on preview, start or resume) counts as no reply and is retried.
+
 Verify with the server source (`lambda/utils/apiv1Workout.ts`, `docs/content/api.md` "Workout error codes").
 
 ## Unverified

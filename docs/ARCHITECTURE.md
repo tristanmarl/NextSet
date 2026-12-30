@@ -99,7 +99,7 @@ Tests use `useFakeTransport()` (nothing sent, no timer started), so a change to 
 
 `LiftosaurLogic.requestHeaders`: `Content-Type` only on POST and only as `Communications.REQUEST_CONTENT_TYPE_JSON`. Never the string "application/json": fenix 7 / fenix 8 firmware rejected it with CIQ -200 before sending (the FR965 accepted it).
 
-`LiftosaurLogic.retryable`: HTTP 408, 429, 5xx; CIQ -1…-5, -101, -103, -300, -1003, -1004. These give `Err.NO_RESPONSE_WILL_RETRY` and `scheduleRetry`, for sync and upload. -104 stays "phone not connected". Final: 400, 401, 403, 404, 409, 422 and CIQ -102, -200…-202, -400, -401, -402, -403, -1000…-1002.
+`LiftosaurLogic.retryable`: HTTP 408, 429, 5xx; CIQ -1…-5, -101, -103, -300, -1003, -1004. These give `Err.NO_RESPONSE_WILL_RETRY` and `scheduleRetry`, for sync and upload. -104 stays "phone not connected". Final: 400, 401, 403, 404, 409, 422 and CIQ -102, -200…-202, -400, -401, -402, -403, -1000…-1002. Exception: an upload's preview, start, resume, sets or finish reply that cannot be read (CIQ -400, or a 200 without a body for preview, start and resume) counts as no reply and is retried, because the workout may be open in Liftosaur.
 
 ### What the user sees
 
