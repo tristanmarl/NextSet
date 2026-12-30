@@ -97,6 +97,11 @@ def report(log, limit):
             bad += 1
             print("OVER ! %s, in %s: %s (%s)" % (known.get(number, number), code,
                   error.group(1) if error else "stopped", " < ".join(frames[:4])))
+        elif measured or "\n# " in run:
+            # The simulator went away or did not answer in the middle of a step.
+            number = measured.group(1) if measured else re.findall(r"^# (\d+) ", run, re.M)[-1]
+            bad += 1
+            print("LOST ! %s: not measured" % known.get(number, number))
     if not done:
         print("not finished")
     sys.exit(1 if bad or not done else 0)

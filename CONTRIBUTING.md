@@ -37,7 +37,15 @@ monkeydo bin/NextSet.prg fr965
 scripts/test.sh
 ```
 
-Read the test summary line rather than the `monkeydo` exit code; the runner can exit 1 after a passing run. `scripts/test.sh` restarts the simulator itself, because a stale one can hang `monkeydo`.
+Read the test summary line rather than the `monkeydo` exit code; the runner can exit 1 after a passing run. `scripts/test.sh` restarts the simulator itself, because a stale one can hang `monkeydo`. With a test name it runs only that test: `scripts/test.sh RestRingTests.testRestRingFraction`.
+
+A Mac runs only one Connect IQ simulator. `scripts/test.sh` and `scripts/watchdog.sh` therefore wait in a queue that all checkouts and worktrees share (`scripts/sim.sh`), and say who they are waiting for. Run your own simulator scripts through it as well, so nobody closes the simulator on you:
+
+```sh
+scripts/sim.sh ./my-screenshots.sh
+```
+
+A simulator you opened by hand is not in the queue; the next script in line closes it.
 
 Before a pull request:
 
@@ -91,7 +99,7 @@ module RestRingTests {
 - **No top-level functions or classes in `tests/`.** Connect IQ 3.4 allows only 253 members in the global module, and `TEST_DEVICE=fenix6xpro scripts/test.sh` stops compiling above that. Put helpers inside your module and call other files' helpers qualified (`WorkoutTests.check`, `UploadStoreTests.UploadMemoryStore`).
 - **Combine check results.** `check()` (in `WorkoutTests`) logs and returns a `Boolean`; return `ok1 && ok2 && WorkoutTests.check(...)`. A `check` whose result is dropped does not fail the test.
 - **Keep conditions short.** Split long boolean chains into named variables and several `check` calls: one huge expression ran the compiler out of memory.
-- **Run one test** with `monkeydo bin/NextSet-tests.prg fr965 -t RestRingTests.testRestRingFraction`.
+- **Run one test** with `scripts/test.sh RestRingTests.testRestRingFraction`.
 - **Fixtures** under `tests/resources/` must be sanitized: no real API keys (nothing starting with `lftsk_`, which the release check rejects), names or account data.
 - **Fuzz tests** (`tests/FuzzTests.mc`, helpers in `module FuzzKit`) feed mutated Liftosaur replies and stored records to every parser. A validator (`Model.valid*`, `Store` loads) must never throw on any input. A fatal error such as "Symbol Not Found" aborts the run; the last `fz <label> seed=N` line before the stack trace names the case.
 - Logic changes also run on a CIQ 3.4 watch: `TEST_DEVICE=fenix6xpro scripts/test.sh`.

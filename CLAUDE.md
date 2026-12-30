@@ -28,7 +28,9 @@ The runner has previously exited 1 after reporting all tests passed; inspect its
 
 `scripts/watchdog.sh [device]` measures how much of the watchdog budget every heavy step uses with worst-case data (default fr255s, limit 75 %, about 5 minutes). The limit is `watchdogCount` in the device's `simulator.json`: 120000 bytecodes per callback on fr255 and fr255s, 240000 on the other 65 watches. A normal app run in the simulator enforces it, the unit-test runner does not. Run it after changes to sync, START, saving, upload or storage, and before every release.
 
-While iterating, run only the test modules of the code you changed (`monkeydo prg device -t Module.test`); run the full suite on fr965 and fenix6xpro before a commit or merge.
+One simulator for all sessions: `scripts/test.sh` and `scripts/watchdog.sh` take a place in a queue shared by every checkout and worktree (`scripts/sim.sh`, folder `/tmp/nextset-simulator-<uid>`; dead owners are skipped, `SIM_WAIT` seconds at most). Never start, close or `pkill` the simulator outside of it: wrap your own steps as `scripts/sim.sh <command>`, or source it and use `sim_acquire`, `sim_start`, `sim_run`, `sim_stop`, `sim_release`. Never two `monkeyc` at the same time.
+
+While iterating, run only the test modules of the code you changed (`scripts/test.sh Module.test`); run the full suite on fr965 and fenix6xpro before a commit or merge.
 
 While iterating, build only `fr965` (454 px) and `fenix7s` (240 px, small screen); build `fr255s` (MIP, no vector fonts) and `fenix6xpro` (CIQ 3.4) once before committing. `TEST_DEVICE=fenix6xpro scripts/test.sh` runs the unit tests on a CIQ 3.4 watch. Every release also gets the local store `.iq` (`monkeyc -e -r -f monkey.jungle -o bin/release-X.Y.Z/NextSet-X.Y.Z.iq -y "$KEY"`). The demo build (`monkey.demo.jungle`) switches screens every 3 s for screenshots. After a release run `scripts/clean-bin.sh`: it keeps only the newest store `.iq`, `ciq-devices.zip` and device logs in `bin/`.
 

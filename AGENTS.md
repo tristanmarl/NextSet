@@ -23,6 +23,8 @@ monkeyc --unit-test -f tests.jungle -d fr965 -o bin/NextSet-tests.prg -y ~/.garm
 monkeydo bin/NextSet-tests.prg fr965 -t   # without -t it launches as an app and hangs
 ```
 
+All checkouts share one simulator. Prefer `scripts/test.sh`, which waits for its turn, and run other simulator commands through `scripts/sim.sh <command>`; do not close a simulator another session uses.
+
 Always pass `-y ~/.garmin-keys/NextSetDeveloperKey.der` to `monkeyc`, including simulator and unit-test builds. This checkout's SDK exits 101 with “The private key was not specified” if it is omitted; do not try an unsigned build first.
 Check the test summary: the current SDK runner may return exit code 1 even after reporting all tests passed. Do not log test or build results in `docs/DEVICE_TESTS.md`: it holds only the open checks for a real watch, what a real watch confirmed, and the measurements the code relies on (about one page, rules in `CONTRIBUTING.md`).
 
