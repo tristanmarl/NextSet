@@ -209,4 +209,95 @@ module EditorTests {
             WorkoutTests.check(logger, !atLimit && SessionLogic.addSet(fullSession, id) == null,
                 "no set is added at the per-exercise limit");
     }
+
+    // Presses UP (1) / DOWN (-1) from `value` and compares each result.
+    function walk(logger as Test.Logger, value as Number, directions as Array, expected as Array,
+                  step as Number, unit as String, opened as Number, label as String) as Boolean {
+        var ok = true;
+        for (var i = 0; i < directions.size(); i++) {
+            value = EditorLogic.stepLoad(value, directions[i] as Number, step, 1, unit, opened);
+            ok = WorkoutTests.check(logger, value == expected[i],
+                label + " press " + (i + 1).toString() + " gives " + value.toString()) && ok;
+        }
+        return ok;
+    }
+
+    (:test)
+    function testStepLandsOnRoundNumbers(logger as Test.Logger) as Boolean {
+        var ok = walk(logger, 10250, [1, 1, -1, -1, -1], [10500, 11000, 10500, 10250, 10000],
+            500, "lb", 10250, "5 lb from 102.5");
+        ok = walk(logger, 4125, [1, 1, -1, -1, -1], [4250, 4500, 4250, 4125, 4000],
+            250, "kg", 4125, "2.5 kg from 41.25") && ok;
+        ok = walk(logger, 4125, [-1, 1, 1], [4000, 4125, 4250],
+            250, "kg", 4125, "2.5 kg from 41.25 down first") && ok;
+        ok = walk(logger, 2250, [1, 1, -1, -1, -1], [2300, 2400, 2300, 2250, 2200],
+            100, "kg", 2250, "1 kg from 22.5") && ok;
+        ok = walk(logger, 13500, [1, 1, -1], [14500, 15500, 14500],
+            1000, "lb", 13500, "10 lb from 135") && ok;
+        ok = walk(logger, 10250, [1, 1, -1, -1, -1], [10500, 11500, 10500, 10250, 10000],
+            1000, "lb", 10250, "10 lb from 102.5") && ok;
+        ok = walk(logger, 6250, [1, 1], [6750, 7250], 500, "kg", 6250, "5 kg from 62.5 stays on 2.5") && ok;
+        // Steps only an old per-exercise override can hold: they must not drift onto 2.5 kg.
+        ok = walk(logger, 6000, [1, 1, 1, -1], [6400, 6800, 7200, 6800],
+            400, "kg", 6000, "4 kg from 60") && ok;
+        return walk(logger, 6200, [1, -1, -1], [6400, 6200, 6000], 400, "kg", 6200, "4 kg from 62") && ok;
+    }
+
+    (:test)
+    function testStepOnGridIsAFullStep(logger as Test.Logger) as Boolean {
+        var up = EditorLogic.stepLoad(6000, 1, 250, 1, "kg", 6000);
+        var down = EditorLogic.stepLoad(6000, -1, 250, 1, "kg", 6000);
+        var fast = EditorLogic.stepLoad(6000, 1, 250, 4, "kg", 6000);
+        var pounds = EditorLogic.stepLoad(13500, -1, 500, 2, "lb", 13500);
+        var ok = WorkoutTests.check(logger, up == 6250 && down == 5750, "single steps as before");
+        return WorkoutTests.check(logger, fast == 7000 && pounds == 12500, "multiplied steps as before") && ok;
+    }
+
+    (:test)
+    function testStepMultipliedFromOffGrid(logger as Test.Logger) as Boolean {
+        var twoUp = EditorLogic.stepLoad(10250, 1, 500, 2, "lb", 10250);
+        var fourUp = EditorLogic.stepLoad(10250, 1, 500, 4, "lb", 10250);
+        var twoDown = EditorLogic.stepLoad(10250, -1, 500, 2, "lb", 10250);
+        var fourDown = EditorLogic.stepLoad(10250, -1, 500, 4, "lb", 10250);
+        // A fast press may pass the opening value.
+        var passes = EditorLogic.stepLoad(11000, -1, 500, 2, "lb", 10250);
+        var ok = WorkoutTests.check(logger, twoUp == 11000 && fourUp == 12000, "up: to the grid, then full steps");
+        ok = WorkoutTests.check(logger, twoDown == 9500 && fourDown == 8500, "down: to the grid, then full steps") && ok;
+        return WorkoutTests.check(logger, passes == 10000, "no stop at the opening value when multiplied") && ok;
+    }
+
+    (:test)
+    function testStepClampsAndBadStep(logger as Test.Logger) as Boolean {
+        var floor = EditorLogic.stepLoad(0, -1, 250, 1, "kg", 0);
+        var floorOff = EditorLogic.stepLoad(100, -1, 250, 4, "kg", 100);
+        var top = EditorLogic.stepLoad(Model.MAX_LOAD100, 1, 250, 1, "kg", Model.MAX_LOAD100);
+        var topFast = EditorLogic.stepLoad(Model.MAX_LOAD100 - 10, 1, 500, 4, "lb", 0);
+        var none = EditorLogic.stepLoad(4125, 1, 0, 1, "kg", 4125);
+        var negative = EditorLogic.stepLoad(4125, -1, -250, 2, "kg", 4125);
+        var ok = WorkoutTests.check(logger, floor == 0 && floorOff == 0, "not below 0");
+        ok = WorkoutTests.check(logger, top == Model.MAX_LOAD100 && topFast == Model.MAX_LOAD100, "not above MAX") && ok;
+        return WorkoutTests.check(logger, none == 4125 && negative == 4125, "a step of 0 or less changes nothing") && ok;
+    }
+
+    (:test)
+    function testPromptedWeightSteps(logger as Test.Logger) as Boolean {
+        var up = QuestionLogic.stepValue(102.5, 1, 5, "lb", 102.5);
+        var down = QuestionLogic.stepValue(up, -1, 5, "lb", 102.5);
+        var kg = QuestionLogic.stepValue(100, 1, 2.5, "kg", 100);
+        var kgOff = QuestionLogic.stepValue(101, -1, 2.5, "kg", 101);
+        var floor = QuestionLogic.stepValue(0, -1, 5, "lb", 0);
+        var shown = QuestionLogic.format(up, true) + " " + QuestionLogic.format(kg, true);
+        var ok = WorkoutTests.check(logger, up == 105 && down == 102.5, "lb: round number, then back to the suggestion");
+        ok = WorkoutTests.check(logger, kg == 102.5 && kgOff == 100 && floor == 0, "kg steps and the floor") && ok;
+        return WorkoutTests.check(logger, Model.sameString(shown, "105 102.5"), "shown as " + shown) && ok;
+    }
+
+    (:test)
+    function testPromptedOtherValuesStepAsBefore(logger as Test.Logger) as Boolean {
+        var percent = QuestionLogic.stepValue(80.5, 1, 1, "%", 80.5);
+        var plain = QuestionLogic.stepValue(0, -1, 1, "", 0);
+        var huge = QuestionLogic.stepValue(1102, 1, 5, "lb", 1102);
+        var ok = WorkoutTests.check(logger, percent == 81.5 && plain == 0, "no grid without kg or lb");
+        return WorkoutTests.check(logger, huge == 1107, "a weight above the set limit is not cut") && ok;
+    }
 }

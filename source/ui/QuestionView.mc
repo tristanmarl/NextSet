@@ -12,6 +12,8 @@ class QuestionView extends WatchUi.View {
     private var _questions as Array<Dictionary>;
     private var _index as Number = 0;
     private var _value as Numeric = 0;
+    // The suggestion this question started with.
+    private var _opened as Numeric = 0;
     private var _unit as String = "";
     private var _step as Numeric = 1;
     private var _decimals as Boolean = false;
@@ -43,6 +45,7 @@ class QuestionView extends WatchUi.View {
         _step = parsed[2] as Numeric;
         _decimals = parsed[3] as Boolean;
         _isString = question["value"] instanceof String;
+        _opened = _value;
     }
 
     public function onUpdate(dc as Dc) as Void {
@@ -67,13 +70,12 @@ class QuestionView extends WatchUi.View {
 
     public function adjust(direction as Number) as Void {
         var question = _questions[_index];
-        var next = _value + direction * _step;
         if (Model.sameString(question["kind"], "rpe")) {
-            next = next < 1 ? 1 : (next > 10 ? 10 : next);
-        } else if (next < 0) {
-            next = 0;
+            var next = _value + direction * _step;
+            _value = next < 1 ? 1 : (next > 10 ? 10 : next);
+        } else {
+            _value = QuestionLogic.stepValue(_value, direction, _step, _unit, _opened);
         }
-        _value = next;
         _error = null;
         WatchUi.requestUpdate();
     }

@@ -19,6 +19,7 @@ New after 0.7.0, on the Forerunner 965:
 
 - [ ] **Upload reminder.** Finish a workout without the phone, close NextSet, bring the phone back: within about 20 minutes the watch asks once "Workout not uploaded. Open NextSet?". Yes opens NextSet and the workout uploads, No ends it. Then once on a Connect IQ 3.4 watch.
 - [ ] **No reminder during another activity.** The same with one of Garmin's own activities running: no question until it is over. The simulator cannot show whether the background part sees that activity.
+- [ ] **Weight steps from an uneven weight.** With 41.25 kg or 102.5 lb, UP goes to the next round weight and DOWN back to the uneven one.
 
 Needs another watch or a special program:
 

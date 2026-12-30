@@ -37,6 +37,22 @@ module QuestionLogic {
         return [decimals ? amount : amount.toNumber(), unit, step, decimals || step == 2.5];
     }
 
+    // UP / DOWN on a prompted value (not RPE). A weight ("kg" / "lb") steps like the set editor,
+    // `opened` being the suggestion the question started with; anything else by `step`, not below 0.
+    // A weight above the largest set weight is left to the plain step, so it is not cut down.
+    function stepValue(value as Numeric, direction as Number, step as Numeric, unit as String,
+                       opened as Numeric) as Numeric {
+        var limit = Model.MAX_LOAD100 / 100.0;
+        if ((Model.sameString(unit, "kg") || Model.sameString(unit, "lb")) && value <= limit &&
+            opened <= limit) {
+            var next = EditorLogic.stepLoad(Math.round(value * 100).toNumber(), direction,
+                Math.round(step * 100).toNumber(), 1, unit, Math.round(opened * 100).toNumber());
+            return next % 100 == 0 ? next / 100 : next / 100.0;
+        }
+        var plain = value + direction * step;
+        return plain < 0 ? 0 : plain;
+    }
+
     // "8", "8.5", "102.5": at most one decimal, none when whole.
     function format(value as Numeric, decimals as Boolean) as String {
         var tenths = Math.round(value * 10).toNumber();

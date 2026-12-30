@@ -132,4 +132,29 @@ module EditorLogic {
     function backClosesEditor(mode as Number) as Boolean {
         return mode == MODE_SELECT;
     }
+
+    // The weight after UP (direction 1) or DOWN (-1), all in hundredths of `unit`. Steps land on
+    // round numbers: from a value off the grid (2.5 kg / 5 lb, or the step when it is no multiple of
+    // that) the first of the `multiplier` steps goes to the next grid value. A single press that would jump over the value
+    // the editor opened with lands on it, so it stays reachable.
+    function stepLoad(value100 as Number, direction as Number, step100 as Number,
+                      multiplier as Number, unit as String?, opened100 as Number) as Number {
+        var next = value100;
+        if (step100 > 0) {
+            var grid = Model.defaultIncrement100(unit);
+            grid = step100 % grid == 0 ? grid : step100;
+            var off = value100 % grid;
+            var full = multiplier;
+            if (off != 0) {
+                next += direction > 0 ? grid - off : -off;
+                full--;
+            }
+            next += direction * step100 * full;
+            if (multiplier == 1 && (direction > 0 ? value100 < opened100 && opened100 < next :
+                next < opened100 && opened100 < value100)) {
+                next = opened100;
+            }
+        }
+        return next < 0 ? 0 : (next > Model.MAX_LOAD100 ? Model.MAX_LOAD100 : next);
+    }
 }

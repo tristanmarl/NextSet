@@ -202,8 +202,8 @@ class SetEditView extends WatchUi.View {
         var field = _fields[index];
         var value = _values[index];
         if (Model.sameString(field, "load100")) {
-            value += direction * _increment100 * _rapid.multiplier(direction);
-            value = value < 0 ? 0 : (value > Model.MAX_LOAD100 ? Model.MAX_LOAD100 : value);
+            value = EditorLogic.stepLoad(value, direction, _increment100,
+                _rapid.multiplier(direction), _unit, _opened[index]);
         } else if (Model.sameString(field, "durationSec")) {
             value += direction * _rapid.multiplier(direction);
             value = value < 1 ? 1 : (value > Model.MAX_DURATION_SEC ? Model.MAX_DURATION_SEC : value);
