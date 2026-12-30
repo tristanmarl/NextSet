@@ -1973,6 +1973,17 @@ class LiftosaurSync {
              Model.sameString(purpose, Liftosaur.REQ_UPLOAD_FINISH))) {
             ok = true;
         }
+        // A reply nobody could read (-400, or a cut-off 200 where the body is needed) counts as
+        // no reply: the writes are idempotent, so it is retried like a timeout.
+        var needsBody = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS);
+        if ((ok && data == null && needsBody) || (responseCode == -400 && (needsBody ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_FINISH)))) {
+            responseCode = -300;
+            ok = false;
+        }
         if (ok && uploadId != null && (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW) ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS) ||
