@@ -107,6 +107,7 @@ module SetLimitTests {
         var id = job["sessionId"] as String;
         controller.retryUploads();
         QueueTests.reply(controller, 200, reply);
+        QueueTests.reply(controller, 200, SameDayTests.history([]));
         if (!QueueTests.asking(controller, Liftosaur.REQ_UPLOAD_START, id)) {
             logger.debug("no start request, error " + controller.errorCode().toString());
             return null;
@@ -236,6 +237,7 @@ module SetLimitTests {
         controller.resumeUploads();
         QueueTests.drive(controller);
         QueueTests.reply(controller, 200, reply);
+        QueueTests.reply(controller, 200, SameDayTests.history([]));
         QueueTests.reply(controller, 200, reply);
         var sending = QueueTests.asking(controller, Liftosaur.REQ_UPLOAD_SETS, "limit-1");
         var saved = store.loadUpload("limit-1") as Dictionary;

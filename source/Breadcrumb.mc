@@ -77,7 +77,8 @@ module Breadcrumb {
         if (purpose.equals(Liftosaur.REQ_UPLOAD_FINISH)) {
             return STEP_UPLOAD_FINISH;
         }
-        if (purpose.equals(Liftosaur.REQ_UPLOAD_PREVIEW) || purpose.equals(Liftosaur.REQ_UPLOAD_START) ||
+        if (purpose.equals(Liftosaur.REQ_UPLOAD_PREVIEW) || purpose.equals(Liftosaur.REQ_UPLOAD_HISTORY) ||
+            purpose.equals(Liftosaur.REQ_UPLOAD_START) ||
             purpose.equals(Liftosaur.REQ_UPLOAD_RESUME_SETS)) {
             return STEP_UPLOAD_START;
         }

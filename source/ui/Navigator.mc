@@ -61,7 +61,9 @@ module Navigator {
         } else {
             // The sublabel names the workout that would be skipped.
             var stuck = controller.stuckUploadName();
-            if (stuck != null) {
+            if (stuck != null && controller.sameDayUpload() != null) {
+                menu.addItem(new WatchUi.MenuItem("Already in Liftosaur", stuck, "same_day", null));
+            } else if (stuck != null) {
                 menu.addItem(new WatchUi.MenuItem("Skip this upload", stuck, "skip_upload", null));
             }
         }
@@ -73,6 +75,17 @@ module Navigator {
             (Model.sameString(action, "clear_key") ? "Clear key" : "Skip upload");
         var view = new ConfirmView(title + "?", "Keep", title);
         WatchUi.pushView(view, new ConfirmDelegate(view, new QueueAction(action)), WatchUi.SLIDE_UP);
+    }
+
+    // The day of this upload is already in Liftosaur: skip it (selected first) or add it again.
+    // fromMenu: a menu below closes too, so Home shows the result.
+    function askSameDay(id as String?, fromMenu as Boolean) as Void {
+        if (id == null) {
+            return;
+        }
+        var view = new ConfirmView("Already in Liftosaur", "Skip upload", "Add again");
+        WatchUi.pushView(view, new ConfirmDelegate(view, new SameDayAction(id, fromMenu)),
+            WatchUi.SLIDE_UP);
     }
 
     function routineList() as Void {
@@ -432,6 +445,8 @@ class HomeMenuDelegate extends WatchUi.Menu2InputDelegate {
         } else if (Model.sameString(item.getId(), "skip_upload") ||
             Model.sameString(item.getId(), "clear_queue")) {
             Navigator.confirmQueue(item.getId() as String);
+        } else if (Model.sameString(item.getId(), "same_day")) {
+            Navigator.askSameDay(getApp().controller().sameDayUpload(), true);
         } else if (Model.sameString(item.getId(), "routines")) {
             Navigator.routineList();
         } else if (Model.sameString(item.getId(), "settings")) {
@@ -462,6 +477,8 @@ class SettingsMenuDelegate extends WatchUi.Menu2InputDelegate {
         } else if (Model.sameString(id, "skip_upload") || Model.sameString(id, "clear_queue") ||
             Model.sameString(id, "clear_key")) {
             Navigator.confirmQueue(id);
+        } else if (Model.sameString(id, "same_day")) {
+            Navigator.askSameDay(getApp().controller().sameDayUpload(), true);
         } else if (Model.sameString(id, "key")) {
             Navigator.enterKey(false);
         } else if (Model.sameString(id, "diagnostics")) {

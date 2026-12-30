@@ -9,6 +9,7 @@ Since 0.6.5, a failed Liftosaur request shows its code:
 - **"Garmin sync failed" on Home** (with a code) is about the [webhook](WEBHOOK.md): with "Save Garmin activity" off, the workout did not reach Garmin Connect. The code is the receiver's answer. Diagnostics shows it as "Webhook: HTTP 412".
 - **"Sync crashed · MENU sync" on Home**: the last routine sync stopped the app (usually out of memory), so it no longer starts by itself. Choose Sync routines to try again. Diagnostics shows the step ("Stopped in: …").
 - **"Upload crashed · MENU retry" on Home**: the same for a workout upload. Choose Retry workout upload (or START: Sync to Liftosaur on the summary) to try again, or Skip this upload. An app update also ends both holds.
+- **"Already in Liftosaur · MENU choose" on Home**: Liftosaur already has this training day, for example because you also ticked it on the phone. Uploading it would count it twice and raise the weights twice. Hold UP → Already in Liftosaur: Skip upload keeps Liftosaur as it is (the watch keeps its history), Add again uploads it anyway.
 - **Settings → Diagnostics** keeps the code of the last failed sync request ("Last sync: Request failed: CIQ -400") until the next successful sync.
 
 "HTTP n" is Liftosaur's answer. "CIQ n" comes from the watch or the Garmin Connect app on the phone: on Bluetooth the watch does not go online itself, Garmin Connect sends the request and passes the reply back. On a watch with Wi-Fi and the phone's Bluetooth off, the watch sends the request directly.

@@ -56,6 +56,7 @@ module Err {
     const WEBHOOK_FAILED = 56;
     const ROUTINE_SYNC_STOPPED_APP = 57;
     const WORKOUT_UPLOAD_STOPPED_APP = 58;
+    const WORKOUT_UPLOAD_SAME_DAY = 59;
 
     function message(code as Number) as String? {
         switch (code) {
@@ -163,6 +164,8 @@ module Err {
                 return "The last routine sync stopped the app, so it no longer starts by itself. Choose Sync routines to try again.";
             case WORKOUT_UPLOAD_STOPPED_APP:
                 return "The last upload stopped the app, so it no longer starts by itself. Choose Retry workout upload to try again, or Skip this upload.";
+            case WORKOUT_UPLOAD_SAME_DAY:
+                return "This day is already in Liftosaur; skip the upload or add it again";
         }
         return null;
     }
@@ -246,6 +249,8 @@ module Err {
                 return "Sync crashed · MENU sync";
             case WORKOUT_UPLOAD_STOPPED_APP:
                 return "Upload crashed · MENU retry";
+            case WORKOUT_UPLOAD_SAME_DAY:
+                return "Already in Liftosaur · MENU choose";
         }
         return null;
     }

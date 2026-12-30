@@ -101,6 +101,8 @@ class LiftosaurSync {
     private var _mapPurpose as String? = null;
     private var _mapUploadId as String? = null;
     private var _mapReply as Object? = null;
+    // Program name of the last preview, for the history check that follows it.
+    private var _previewProgram as Object? = null;
     private var _deferPump as Boolean = false;
     const STAGE_NONE = 0;
     const STAGE_ROUTINE = 1;
@@ -390,7 +392,8 @@ class LiftosaurSync {
             purpose, uploadId)) {
             return true;
         } else {
-            var upload = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
+            var upload = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_HISTORY) ||
+                Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
                 Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS) ||
                 Model.sameString(purpose, Liftosaur.REQ_UPLOAD_FINISH);
             _failLabel = null;
@@ -1109,13 +1112,62 @@ class LiftosaurSync {
         return _store.loadUploadQueue() == null;
     }
 
+    // Session id of the stuck upload while it waits for answerSameDay.
+    public function sameDayUpload() as String? {
+        var job = stuckUpload();
+        return job != null && Model.sameString((job as Dictionary)["lastError"], Liftosaur.ERR_SAME_DAY) ?
+            (job as Dictionary)["sessionId"] as String : null;
+    }
+
+    // Whether this queued upload waits for answerSameDay.
+    public function asksSameDay(id as String) as Boolean {
+        var ids = _store.loadUploadQueue();
+        if (ids == null || !UploadLogic.containsString(ids, id)) {
+            return false;
+        }
+        var job = _store.peekUpload(id);
+        return job != null && Model.sameString((job as Dictionary)["lastError"], Liftosaur.ERR_SAME_DAY);
+    }
+
+    // The user's answer to "Already in Liftosaur": upload the workout all the same (it is not
+    // checked again), or skip it. False: nothing changed.
+    public function answerSameDay(id as String, add as Boolean) as Boolean {
+        if (busy() || !asksSameDay(id)) {
+            return false;
+        }
+        if (!add) {
+            return dropUpload(id);
+        }
+        var job = _store.loadUpload(id);
+        if (job == null) {
+            return false;
+        }
+        var again = SessionLogic.copyDictionary(job as Dictionary);
+        again["addAgain"] = true;
+        again.remove("lastError");
+        if (!_store.saveUploadChecked(again)) {
+            return false;
+        }
+        if (_host.errorCode() == Err.WORKOUT_UPLOAD_SAME_DAY) {
+            _host.setErrorCode(Err.NONE);
+        }
+        _uploadHeld = false;
+        // From the timer: loading the job again is for the next callback.
+        resumeUploads();
+        WatchUi.requestUpdate();
+        return true;
+    }
+
     // Retires the stuck upload; the local history of that workout is kept.
     public function skipUpload() as Boolean {
         var job = stuckUpload();
-        if (busy() || job == null) {
+        return job != null && dropUpload((job as Dictionary)["sessionId"] as String);
+    }
+
+    private function dropUpload(id as String) as Boolean {
+        if (busy()) {
             return false;
         }
-        var id = (job as Dictionary)["sessionId"] as String;
         _store.markUploadStatus(id, Liftosaur.STATUS_SKIPPED);
         if (!_store.removeUploadFromQueue(id)) {
             return false;
@@ -1605,7 +1657,8 @@ class LiftosaurSync {
     private function isUploadError(code as Number) as Boolean {
         return code == Err.WORKOUT_UPLOAD_FAILED || code == Err.WORKOUT_UPLOAD_BLOCKED ||
             code == Err.WORKOUT_UPLOAD_PROGRAM_ERROR || code == Err.WORKOUT_UPLOAD_MAPPING ||
-            code == Err.WORKOUT_UPLOAD_RESPONSE_TOO_LARGE || code == Err.WORKOUT_UPLOAD_STOPPED_APP;
+            code == Err.WORKOUT_UPLOAD_RESPONSE_TOO_LARGE || code == Err.WORKOUT_UPLOAD_STOPPED_APP ||
+            code == Err.WORKOUT_UPLOAD_SAME_DAY;
     }
 
     // Only failed jobs are left: the first one's error goes (back) on Home, unless something else
@@ -1661,17 +1714,19 @@ class LiftosaurSync {
         WatchUi.requestUpdate();
     }
 
-    // Permanent mismatch (program changed): stays queued but is not "blocked" by an open workout.
-    private function markUploadMismatch(id as String, job as Dictionary, goOn as Boolean) as Void {
+    // Needs the user (program changed, day already in Liftosaur): stays queued but is not
+    // "blocked" by an open workout.
+    private function markUploadStuck(id as String, job as Dictionary, error as String,
+                                     goOn as Boolean) as Void {
         var failed = SessionLogic.copyDictionary(job);
-        failed["lastError"] = Liftosaur.ERR_PROGRAM_CHANGED;
+        failed["lastError"] = error;
         if (!_store.saveUploadChecked(failed)) {
             _uploadRequested = false;
             _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
             WatchUi.requestUpdate();
             return;
         }
-        _host.setErrorCode(Err.WORKOUT_UPLOAD_MAPPING);
+        _host.setErrorCode(LiftosaurLogic.uploadErrorCode(failed));
         if (goOn) {
             continueAfterFailed(id);
             return;
@@ -1716,6 +1771,40 @@ class LiftosaurSync {
         var some = missed instanceof Array && (missed as Array).size() > 0;
         _uploadNote = some ? LiftosaurLogic.missedNotice((missed as Array).size()) : null;
         LiftosaurLogic.saveUploadProblem(some ? LiftosaurLogic.missedDetail(missed as Array) : null);
+    }
+
+    // The preview fits. Starting a day that is already finished would add it a second time and
+    // run its progression twice, so the history is asked first, unless the user said to add it.
+    private function checkHistory(id as String, job as Dictionary) as Void {
+        if (job["addAgain"] == true) {
+            startWorkout(id, job);
+        } else if (!makeApiRequest("/history", Communications.HTTP_REQUEST_METHOD_GET,
+            UploadLogic.historyQuery(job), false, Liftosaur.REQ_UPLOAD_HISTORY, id)) {
+            _uploadRequested = false;
+            WatchUi.requestUpdate();
+        }
+    }
+
+    // Only a failure that is worth a retry holds the upload back: without a readable history it
+    // goes on.
+    private function historyReplied(id as String, job as Dictionary, responseCode as Number,
+                                    data as Object?) as Void {
+        if (LiftosaurLogic.transportError(responseCode) != Err.NONE) {
+            uploadFailed(responseCode, data, id, job, true);
+        } else if (responseCode >= 200 && responseCode < 300 &&
+            UploadLogic.sameDayRecorded(job, _previewProgram, responseBody(data))) {
+            markUploadStuck(id, job, Liftosaur.ERR_SAME_DAY, true);
+        } else {
+            startWorkout(id, job);
+        }
+    }
+
+    private function startWorkout(id as String, job as Dictionary) as Void {
+        if (!makeApiRequest("/workout/start", Communications.HTTP_REQUEST_METHOD_POST,
+            UploadLogic.startBody(job), true, Liftosaur.REQ_UPLOAD_START, id)) {
+            _uploadRequested = false;
+            WatchUi.requestUpdate();
+        }
     }
 
     private function postUploadSets(id as String, job as Dictionary) as Void {
@@ -1905,6 +1994,10 @@ class LiftosaurSync {
             WatchUi.requestUpdate();
             return;
         }
+        if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_HISTORY)) {
+            historyReplied(uploadId as String, job as Dictionary, responseCode, data);
+            return;
+        }
         if ((Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
              Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS)) && responseCode == 409) {
             var code = errorCodeFrom(data);
@@ -1967,18 +2060,16 @@ class LiftosaurSync {
         var preview = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW);
         var mapped = reply == null ? null :
             UploadLogic.mapChecked(job as Dictionary, reply, !preview);
+        _previewProgram = preview && mapped != null ?
+            (UploadLogic.responseWorkout(reply) as Dictionary)["programName"] : null;
         reply = null;
         if (mapped == null) {
             // After a start that succeeded Liftosaur has this workout open: the queue stops.
-            markUploadMismatch(id, job as Dictionary, preview);
+            markUploadStuck(id, job as Dictionary, Liftosaur.ERR_PROGRAM_CHANGED, preview);
             return;
         }
         if (preview) {
-            if (!makeApiRequest("/workout/start", Communications.HTTP_REQUEST_METHOD_POST,
-                UploadLogic.startBody(job as Dictionary), true, Liftosaur.REQ_UPLOAD_START, id)) {
-                _uploadRequested = false;
-                WatchUi.requestUpdate();
-            }
+            checkHistory(id, job as Dictionary);
             return;
         }
         var started = mapped as Dictionary;
