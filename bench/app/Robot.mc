@@ -72,7 +72,8 @@ module Bench {
     // Lines held back while the lifter's START runs, so that @logged follows its @press.
     var held = null;
 
-    // The crash the script asked for, not happened yet: [what, n, points seen, again after so many or null].
+    // The crash the script asked for, not happened yet: [what, n, points seen, again after so many or
+    // null, and then the first n].
     var crash = null;
     // The fields of what the running press logs, corrects or deletes, for @trying.
     var trying = null;
@@ -97,10 +98,20 @@ module Bench {
             line("@trying", trying);
         }
         line("@crash", {"what" => crash[0], "n" => crash[1]});
+        var crashes = Application.Storage.getValue("bench.crashes");
+        Application.Storage.setValue("bench.crashes", crashes == null ? 1 : crashes + 1);
         if (crash[3] == null) {
             Application.Storage.deleteValue("bench.crash");
         } else {
-            Application.Storage.setValue("bench.crash", [crash[0], crash[3], 0, crash[3]]);
+            // Dead twice without getting on (a sync starts again from the beginning): wait longer.
+            // first + every, first + 2 * every, ... so that the runs of a sweep, one for each
+            // first n, still end at every point between them.
+            var at = robot.progress();
+            var last = Application.Storage.getValue("bench.death");
+            var deaths = last != null && at.equals(last[0]) ? last[1] + 1 : 1;
+            Application.Storage.setValue("bench.death", [at, deaths]);
+            var next = deaths == 1 ? crash[3] : crash[4] + crash[3] * (deaths - 1);
+            Application.Storage.setValue("bench.crash", [crash[0], next, 0, crash[3], crash[4]]);
         }
         robot.again();
         var nothing = null;
@@ -198,6 +209,7 @@ class BenchRobot {
     // Longer than NextSet's guards after a logged set or an opened screen (200 ms in this copy).
     const GUARD_MS = 250;
     const TIMED_HOLD_SEC = 2;
+    const MAX_CRASHES = 20;
 
     private var _timer = null;
     private var _script = null;
@@ -233,6 +245,13 @@ class BenchRobot {
     private var _queued as Number = 0;
     private var _queuedAt as Number = -1000;
     private var _correction = null;
+
+    // How far the script and the workout are.
+    function progress() as String {
+        var controller = getApp().controller();
+        var done = controller.hasActiveSession() ? SessionLogic.totals(controller.session())["done"] : 0;
+        return _index.toString() + ":" + done.toString();
+    }
 
     function run() as Void {
         _timer = new Timer.Timer();
@@ -302,6 +321,16 @@ class BenchRobot {
             Application.Storage.setValue("bench.run", run);
         }
         _index = stored("bench.step", 0);
+        // The simulator does not reclaim the storage of an app that crashes: after about 30 crashes
+        // without an exit every write fails with "File Not Found Error", however little is stored.
+        // So now and then a normal exit, before NextSet has done anything.
+        if (stored("bench.crashes", 0) >= MAX_CRASHES) {
+            Application.Storage.deleteValue("bench.crashes");
+            again();
+            // NextSet's onStop says nothing before its launch.
+            System.println("benchclosed");
+            System.exit();
+        }
         Bench.crash = stored("bench.crash", null);
         Bench.low = stored("bench.low", null);
         Bench.line("@launch", {"run" => run, "step" => _index,
@@ -388,7 +417,8 @@ class BenchRobot {
             lifterStep(item, current, now);
         } else if (name.equals("crash")) {
             unreached();
-            Bench.crash = item.size() > 2 ? [item[1], item[2], 0, item.size() > 3 ? item[3] : null] : null;
+            Bench.crash = item.size() > 2 ? [item[1], item[2], 0, item.size() > 3 ? item[3] : null, item[2]] : null;
+            Application.Storage.deleteValue("bench.death");
             advance();
         } else if (name.equals("wait")) {
             if (now - _since >= item[1]) {

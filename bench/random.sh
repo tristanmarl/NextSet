@@ -43,6 +43,9 @@ passed=0
 failed=()
 unstable=()
 broken=()
+long_failed=()
+# An idle Mac would go to sleep in the middle of the night.
+command -v caffeinate > /dev/null && caffeinate -i -w $$ &
 
 say() { echo "$1" | tee -a "$dir/summary.txt"; }
 watch() { echo "${watches[$(($1 % ${#watches[@]}))]}"; }
@@ -111,7 +114,7 @@ failure() {
     ids="$(echo "$first" | checks)"
     check="${ids%% *}"
     text="$(echo "$first" | grep -m1 "^  check ${check:-none}:" | cut -c3-)"
-    [ -n "$check" ] || text="$(echo "$first" | head -1)"
+    [ -n "$check" ] || text="$(echo "$first" | grep -m1 "^random-$1 ")"
     again "$1" ""
     second="$result"
     keep "$second" "random-$1" "seed-$1.second"
@@ -121,26 +124,55 @@ failure() {
         say "seed $1 $(watch "$1") FAILED, again too; $needed of $optional optional steps needed; $text"
     else
         unstable+=("$1")
-        say "seed $1 $(watch "$1") FAILED once, not stable (second run: $(echo "$second" | head -1)); $text"
+        say "seed $1 $(watch "$1") FAILED once, not stable (second run: $(echo "$second" | grep -m1 "^random-$1 ")); $text"
     fi
 }
 
 summary() {
-    say "$total seeds: $passed ok, ${#failed[@]} failed (${failed[*]-}), ${#unstable[@]} not stable (${unstable[*]-}), ${#broken[@]} did not run (${broken[*]-})"
+    say "$total seeds: $passed ok, ${#failed[@]} failed (${failed[*]-}), ${#unstable[@]} not stable (${unstable[*]-}), ${#broken[@]} did not run (${broken[*]-}), ${#long_failed[@]} long scenarios failed (${long_failed[*]-})"
     echo "$dir"
 }
 trap 'summary; exit 130' INT TERM
 
 say "# $(date '+%F %T') from seed $from, $(git rev-parse --short HEAD)"
 if [ -n "$long" ]; then
-    names=($(bun -e 'const { scenarios } = await import("./bench/scenarios/index.ts");
+    todo=($(bun -e 'const { scenarios } = await import("./bench/scenarios/index.ts");
         console.log(scenarios.filter((s) => s.long).map((s) => s.name).join(" "))'))
-    # Their output stays in the folder that the last line names.
-    result="$(BENCH_KEPT= bench/run.sh --jobs "$jobs" --app "$dir/build" "${names[@]}" 2>&1)"
-    kept="$(echo "$result" | sed -n 's/^output of the runs: //p')"
-    [ -n "$kept" ] && mv "$kept" "$dir/long"
-    echo "$result" | grep -v "^output of the runs" | tee -a "$dir/summary.txt"
-    echo "$result" | grep -q " FAILED \| did not run$" && broken+=("long")
+    mkdir -p "$dir/long"
+    round=0
+    # In rounds, like the seeds, so that others get the simulator in between. Names that the budget
+    # of one round left over are run in the next.
+    while [ "${#todo[@]}" -gt 0 ]; do
+        round=$((round + 1))
+        result="$(BENCH_KEPT= BENCH_BUDGET=300 bench/run.sh --jobs "$jobs" --app "$dir/build" "${todo[@]}" 2>&1)"
+        kept="$(echo "$result" | sed -n 's/^output of the runs: //p')"
+        if [ -n "$kept" ]; then
+            for file in "$kept"/*; do cp "$file" "$dir/long/$round-${file##*/}"; done
+            rm -rf "$kept"
+        fi
+        left=()
+        for name in "${todo[@]}"; do
+            line="$(echo "$result" | grep -m1 -E "^$name (ok|known|FAILED|did not run)")"
+            if [ -z "$line" ]; then
+                left+=("$name")
+                continue
+            fi
+            say "$line"
+            echo "$result" | awk -v name="$name" '$1 == name {on = 1; next} on && /^  check / {print; next} {on = 0}' |
+                tee -a "$dir/summary.txt"
+            case "$line" in
+                *" FAILED "*) long_failed+=("$name") ;;
+                *" did not run") broken+=("$name") ;;
+            esac
+        done
+        if [ "${#left[@]}" = "${#todo[@]}" ]; then
+            echo "$result" | tee -a "$dir/errors.txt" | tail -3
+            broken+=("${left[@]}")
+            say "did not run: ${left[*]}"
+            break
+        fi
+        todo=(${left[@]+"${left[@]}"})
+    done
 fi
 next="$from"
 tries=0
@@ -207,4 +239,4 @@ while :; do
     fi
 done
 summary
-[ "${#failed[@]}" = 0 ] && [ "${#unstable[@]}" = 0 ] && [ "${#broken[@]}" = 0 ]
+[ "${#failed[@]}" = 0 ] && [ "${#unstable[@]}" = 0 ] && [ "${#broken[@]}" = 0 ] && [ "${#long_failed[@]}" = 0 ]

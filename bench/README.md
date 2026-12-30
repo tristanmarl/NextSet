@@ -103,7 +103,13 @@ then simply runs once more.
 `["crash", "stored", n]`: right after the n-th stored record from now, before the app does anything else. `asked`:
 after the n-th request to `/api/v1` was sent. `answered`: when its n-th reply arrives, before the app sees it. The
 app ends like a watch that runs out of memory: no exception it could catch, no `onStop`. Started again, it repeats
-the step it was in. Another `crash` step replaces one that has not happened yet, `["crash"]` only takes it back.
+the step it was in. With the fourth value,
+dying twice without getting on (same step, same number of logged sets: a sync starts again from the beginning) makes
+the wait longer: first + 20, first + 40, ... Another `crash` step replaces one that has not happened yet, `["crash"]` only takes it back.
+
+The simulator keeps the storage an app has written and crashed over: after about 30 crashes of one run every write
+fails with "File Not Found Error", although only a few records are stored. So after every 20 crashes the robot exits
+normally at the next launch, before NextSet starts, and the runner restarts the simulator.
 
 Counted as stored: every saved or deleted record, the clock checkpoint, the due webhook, the time of the last sync and
 the breadcrumb when it is written. Not counted, because nothing depends on them: `diag.*`, the reminder, hints, and
