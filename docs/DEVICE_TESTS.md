@@ -14,6 +14,7 @@ New in 0.7.0, on the Forerunner 965:
 - [ ] **Exercise without a planned weight and without history.** The set screen shows a dash, START opens Change weight, the next START logs, and Liftosaur has the weight.
 - [ ] **Refresh at launch.** Change a weight in Liftosaur and open NextSet more than six hours after the last sync: the new weight is there. Without the phone the old routines stay and no error shows.
 - [ ] **Sync and upload under bad conditions.** Start a workout during a sync. Lose the phone connection during a request ("No response · will retry"). Leave the app during an upload: the workout arrives once. A workout that no longer fits the program does not hold back the next one.
+- [ ] **Lap fields with a store install.** Open a workout recorded with NextSet from the Connect IQ Store in Garmin Connect, tab Laps: exercise, set, reps and weight show per lap, and the sets and volume show in the summary.
 
 New after 0.7.0, on the Forerunner 965:
 
@@ -32,7 +33,7 @@ Needs another watch or a special program:
 - **Daily use:** all workouts since 2026-11-01 were logged with NextSet (user, 2026-12-29).
 - **Sync and upload** (0.3.0, 2026-09-30): key entry on the watch, routine sync, supersets, upload, a workout finished offline and uploaded later, progression in Liftosaur.
 - **In Liftosaur's history** (read 2026-12-29): real workout duration, seconds of timed sets, completed warmups, exercises with both sides counted.
-- **In Garmin Connect:** the activity shows as Strength Training with heart rate and duration. The FIT file has one lap per set with NextSet's own fields, which Garmin Connect does not display. The firmware's "Set 1" screen does not appear.
+- **In Garmin Connect:** the activity shows as Strength Training with heart rate and duration. The FIT file has one lap per set with NextSet's own fields; Garmin Connect did not display them for a sideloaded build. The firmware's "Set 1" screen does not appear.
 - **Resume after a watch reboot** (0.3.4, 2026-10-29): the workout went on at the right set. Garmin Connect then has two activities.
 - **Buttons** (0.3.5, 2026-10-29): only hold UP reaches the app. Hold DOWN opens the music controls, hold START does nothing.
 

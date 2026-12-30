@@ -87,7 +87,7 @@ The small icons at the screen edge show what each button does. Every workout scr
 
 - RPE, prompted variables, one-sided timed sets, pounds and timed-set progression follow Liftosaur's API documentation but have not been confirmed with a real workout upload yet.
 - Heart rate on screen comes from the running Garmin activity; the summary's average and maximum are lost if the app restarts during the workout (the Garmin activity keeps them).
-- The Garmin activity is a Training activity with NextSet's own lap fields. It does not create Garmin's native strength sets, and Garmin Connect does not display the custom fields.
+- The Garmin activity is a Training activity with NextSet's own lap fields. It does not create Garmin's native strength sets: a Connect IQ app cannot write those. Garmin Connect can show the lap fields (exercise, set, reps, weight) only when NextSet was installed from the Connect IQ Store, not from a sideloaded build; this has not been checked with a store install yet.
 - Only the Forerunner 965 has been tested on real hardware. Details are in [docs/DEVICE_TESTS.md](docs/DEVICE_TESTS.md).
 
 ## Privacy and security
