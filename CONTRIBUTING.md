@@ -66,7 +66,7 @@ The demo clears the simulator's app storage on every start. README images are in
 
 ## Code conventions
 
-[AGENTS.md](AGENTS.md) holds the repository rules and [CLAUDE.md](CLAUDE.md) the architecture notes. In short:
+[AGENTS.md](AGENTS.md) holds the repository rules and [CLAUDE.md](CLAUDE.md) the commands and traps, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) the architecture. In short:
 
 - Four-space indentation, typed parameters and returns, `UpperCamelCase` classes, `lowerCamelCase` functions, `UPPER_SNAKE_CASE` constants. Match the surrounding code.
 - Logic goes in `source/`, screens and navigation in `source/ui/`. Keep everything usable with buttons only (UP, DOWN, START, BACK, hold UP as the one shortcut on the set screen and the Overview).
