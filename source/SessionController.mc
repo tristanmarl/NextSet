@@ -460,6 +460,11 @@ class SessionController {
             hasPendingFinalization();
     }
 
+    // The next launch would send a queued upload by itself.
+    public function uploadWaiting() as Boolean {
+        return _sync.uploadWaiting();
+    }
+
     public function pendingUploadCount() as Number {
         return _sync.pendingUploadCount();
     }

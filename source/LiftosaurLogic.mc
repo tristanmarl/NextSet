@@ -183,6 +183,15 @@ module LiftosaurLogic {
         return error != null ? Err.WORKOUT_UPLOAD_FAILED : Err.NONE;
     }
 
+    // A job's lastError "http-<code>" of a failure that is retried (no link, timeout, 5xx).
+    function retryableError(error as Object?) as Boolean {
+        if (!(error instanceof String) || (error as String).find("http-") != 0) {
+            return false;
+        }
+        var code = (error as String).substring(5, (error as String).length()).toNumber();
+        return code != null && transportError(code as Number) != Err.NONE;
+    }
+
     // Home notice after an upload that left exercises out.
     function missedNotice(count as Number) as String {
         return "Uploaded · " + count.toString() + (count == 1 ? " exercise" : " exercises") + " missing";

@@ -45,20 +45,24 @@ def build(src, dst, steps):
     path = os.path.join(dst, "source/NextSetApp.mc")
     app = open(path).read()
     for old, new in (
-        ("        _controller = new SessionController(new Store());",
-         '        Prefs.useTestStore({"saveGarminActivity" => false, "liftosaurKey" => "test_fake_key_0000"});\n'
-         "        _controller = new SessionController(new EmptyStore());"),
-        ("        AppBase.onStart(state);\n",
-         "        AppBase.onStart(state);\n        _probe = new Probe();\n        _probe.start();\n"
-         "        if (_probe != null) { return; }\n"),
+        # Only reached when a step did not set its own controller: never the stored data.
+        ("            _controller = new SessionController(new Store());",
+         "            _controller = new SessionController(new EmptyStore());"),
         ("    public function onStart(",
          "    private var _probe as Probe? = null;\n"
-         "    public function probeController(c as SessionController) as Void { _controller = c; }\n\n"
+         "    public function probeController(c as SessionController) as Void { _controller = c; }\n"
+         "    // The real onStop, as a measured step.\n"
+         "    public function probeClose() as Void { var p = _probe; _probe = null; onStop(null); _probe = p; }\n\n"
          "    public function onStart("),
         ("    public function onStop(state as Dictionary?) as Void {\n",
          "    public function onStop(state as Dictionary?) as Void {\n        if (_probe != null) { return; }\n"),
+        # The probe runs instead of the launch. From here, not from onStart: the background
+        # process runs that too. A reminder a measured step left behind goes first.
         ("    public function getInitialView() as [Views] or [Views, InputDelegates] {\n",
          "    public function getInitialView() as [Views] or [Views, InputDelegates] {\n"
+         "        Reminder.cancel();\n"
+         '        Prefs.useTestStore({"saveGarminActivity" => false, "liftosaurKey" => "test_fake_key_0000"});\n'
+         "        _probe = new Probe();\n        _probe.start();\n"
          "        if (_probe != null) { return [new ProbeView()]; }\n"),
     ):
         if old not in app:

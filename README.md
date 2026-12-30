@@ -81,7 +81,7 @@ The small icons at the screen edge show what each button does. Every workout scr
 - **Touch is ignored.** NextSet is operated with the five buttons only, so a wet or sweaty screen cannot change a weight or log a set. (Settings uses Garmin's own menus.)
 - **Phone settings:** NextSet's settings in the Garmin Connect or Connect IQ app hold the Liftosaur key, default rest, weight step (kg and lb), vibration, webhook address and **Save Garmin activity**. Changes to rest, weight step and activity apply from the next workout on.
 - **Webhook (optional):** NextSet can call a web address after an upload, for example to start liftosaur2garmin, which then creates the Garmin activity. Turn **Save Garmin activity** off in that case. See [docs/WEBHOOK.md](docs/WEBHOOK.md).
-- **When something goes wrong:** pending uploads retry after 2, 5 and 10 minutes while the app is open and at every launch. **Settings → Retry workout upload** retries now. **Skip this upload** and **Clear upload queue** remove stuck jobs; local history is kept. A workout that no longer fits your program stays in the queue while the others upload. "Uploaded · 1 exercise missing" means Liftosaur's workout no longer has an exercise you logged; **Settings → Diagnostics** names it.
+- **When something goes wrong:** pending uploads retry after 2, 5 and 10 minutes while the app is open and at every launch. If you close NextSet while an upload is waiting, the watch asks once "Workout not uploaded. Open NextSet?" as soon as the phone is connected again (checked after about 5 minutes, then every 15 minutes for 12 hours; not with Do Not Disturb on). It cannot upload in the background. **Settings → Retry workout upload** retries now. **Skip this upload** and **Clear upload queue** remove stuck jobs; local history is kept. A workout that no longer fits your program stays in the queue while the others upload. "Uploaded · 1 exercise missing" means Liftosaur's workout no longer has an exercise you logged; **Settings → Diagnostics** names it.
 
 ## Limitations
 
@@ -94,6 +94,7 @@ The small icons at the screen edge show what each button does. Every workout scr
 
 - NextSet talks only to `https://www.liftosaur.com/api/v1`, through Garmin's phone connection, and to the webhook address if you enter one ([what is sent](docs/WEBHOOK.md)). There is no NextSet server, tracking or analytics.
 - Your API key is one of NextSet's app settings, so it passes through Garmin's phone app and is stored on the watch. NextSet never shows it in full, logs it or sends it anywhere but Liftosaur. Treat it like a password: it gives full access to your Liftosaur account. If it leaks, delete it in Liftosaur and create a new one.
+- The **Background** permission is only used for the reminder about a waiting upload. It checks whether the phone is connected and sends nothing.
 - Workout history on the watch stays on the watch, apart from what is uploaded to Liftosaur and the Garmin activity.
 
 ## FAQ

@@ -7,10 +7,14 @@ import Toybox.Time;
 import Toybox.Timer;
 import Toybox.WatchUi;
 
+// Annotated for the background process of the upload reminder (Reminder.mc). That process runs
+// initialize, onStart and onStop too, where the controller, storage, resources and timers must not
+// be touched: they are made in launch() or on first use, both foreground only.
+(:background)
 class NextSetApp extends Application.AppBase {
-    private var _controller as SessionController;
-    private var _timer as Timer.Timer;
-    private var _startTimer as Timer.Timer;
+    private var _controller as SessionController? = null;
+    private var _timer as Timer.Timer? = null;
+    private var _startTimer as Timer.Timer? = null;
     private var _timerStarted as Boolean = false;
     private var _startPending as Boolean = false;
     private var _finishPending as Boolean = false;
@@ -40,13 +44,6 @@ class NextSetApp extends Application.AppBase {
 
     public function initialize() {
         AppBase.initialize();
-        _controller = new SessionController(new Store());
-        _timer = new Timer.Timer();
-        _startTimer = new Timer.Timer();
-        try {
-            focusHintSeen = Application.Storage.getValue("hint.load") == true;
-        } catch (error) {
-        }
     }
 
     // Called from a key press (never from a tick), so the one small write is safe here.
@@ -63,47 +60,78 @@ class NextSetApp extends Application.AppBase {
 
     public function onStart(state as Dictionary?) as Void {
         AppBase.onStart(state);
+    }
+
+    // The foreground launch, once, from getInitialView.
+    public function launch() as Void {
+        Reminder.cancel();
+        var controller = controller();
+        try {
+            focusHintSeen = Application.Storage.getValue("hint.load") == true;
+        } catch (error) {
+        }
         var version = Breadcrumb.versionCode(WatchUi.loadResource($.Rez.Strings.AppVersion) as String);
         Breadcrumb.onLaunch(version);
         // Work that stopped the app does not start by itself again.
-        _controller.holdAfterCrash(Breadcrumb.hold(Breadcrumb.last(), version));
-        _controller.migratePrefs();
-        _controller.restoreWebhookNotice();
-        _controller.resumeUploads();
-        _controller.launchRefresh(Time.now().value());
-        if (_controller.hasPendingFinalization()) {
+        controller.holdAfterCrash(Breadcrumb.hold(Breadcrumb.last(), version));
+        controller.migratePrefs();
+        controller.restoreWebhookNotice();
+        controller.resumeUploads();
+        controller.launchRefresh(Time.now().value());
+        if (controller.hasPendingFinalization()) {
             retryPendingFinalization();
-        } else if (_controller.isWorkoutRunning()) {
-            _controller.ensureRecordingSegment();
+        } else if (controller.isWorkoutRunning()) {
+            controller.ensureRecordingSegment();
             startTimer(true);
         }
     }
 
     public function onStop(state as Dictionary?) as Void {
-        _controller.flushDraft();
+        // Background process, or closed before launch: there is nothing to put away.
+        if (_controller == null) {
+            AppBase.onStop(state);
+            return;
+        }
+        var controller = controller();
+        controller.flushDraft();
         Breadcrumb.leave();
         if (_startPending) {
-            _startTimer.stop();
-            _controller.cancelWorkoutStart();
+            startTimerOnce().stop();
+            controller.cancelWorkoutStart();
             _startPending = false;
             _startRoutineId = null;
         }
-        _startTimer.stop();
+        startTimerOnce().stop();
         _finishPending = false;
         stopTimer();
-        _controller.saveRecordingSegment();
+        controller.saveRecordingSegment();
+        // Last, after everything that has to be saved.
+        try {
+            if (controller.uploadWaiting()) {
+                Reminder.schedule(Time.now().value());
+            }
+        } catch (error) {
+        }
         AppBase.onStop(state);
     }
 
     // Settings from the phone. Light: no request and no heavy storage work here.
     public function onSettingsChanged() as Void {
+        if (_controller == null) {
+            return;
+        }
         Prefs.reload();
-        _controller.settingsChanged();
+        controller().settingsChanged();
         WatchUi.requestUpdate();
     }
 
+    public function getServiceDelegate() as [System.ServiceDelegate] {
+        return [new ReminderService()];
+    }
+
     public function getInitialView() as [Views] or [Views, InputDelegates] {
-        if (_controller.hasPendingFinalization()) {
+        launch();
+        if (controller().hasPendingFinalization()) {
             var progress = new FinishingWorkoutView();
             return [progress, new FinishingWorkoutDelegate()];
         }
@@ -111,22 +139,42 @@ class NextSetApp extends Application.AppBase {
         return [view, new HomeDelegate(view)];
     }
 
+    // Foreground only: making it reads storage.
     public function controller() as SessionController {
-        return _controller;
+        if (_controller == null) {
+            _controller = new SessionController(new Store());
+        }
+        return _controller as SessionController;
+    }
+
+    // The workout tick.
+    private function tickTimer() as Timer.Timer {
+        if (_timer == null) {
+            _timer = new Timer.Timer();
+        }
+        return _timer as Timer.Timer;
+    }
+
+    // The one-shot steps (START, saving, key entry).
+    private function startTimerOnce() as Timer.Timer {
+        if (_startTimer == null) {
+            _startTimer = new Timer.Timer();
+        }
+        return _startTimer as Timer.Timer;
     }
 
     public function startTimer(suppressFirstAlert as Boolean) as Void {
-        if (_timerStarted || !_controller.isWorkoutRunning()) {
+        if (_timerStarted || !controller().isWorkoutRunning()) {
             return;
         }
         _suppressFirstAlert = suppressFirstAlert;
-        _timer.start(method(:onTick), 1000, true);
+        tickTimer().start(method(:onTick), 1000, true);
         _timerStarted = true;
     }
 
     public function stopTimer() as Void {
         if (_timerStarted) {
-            _timer.stop();
+            tickTimer().stop();
             _timerStarted = false;
         }
     }
@@ -138,56 +186,56 @@ class NextSetApp extends Application.AppBase {
         _startPending = true;
         _startRoutineId = templateId;
         Navigator.startingWorkout();
-        _startTimer.start(method(:prepareWorkoutStart), 150, false);
+        startTimerOnce().start(method(:prepareWorkoutStart), 150, false);
     }
 
     public function prepareWorkoutStart() as Void {
         if (!_startPending || _startRoutineId == null) {
             return;
         }
-        if (!_controller.prepareWorkoutStart(_startRoutineId as String, Time.now().value())) {
+        if (!controller().prepareWorkoutStart(_startRoutineId as String, Time.now().value())) {
             finishWorkoutStart(false);
             return;
         }
-        _startTimer.start(method(:reserveWorkoutStart), 150, false);
+        startTimerOnce().start(method(:reserveWorkoutStart), 150, false);
     }
 
     public function reserveWorkoutStart() as Void {
         if (!_startPending) {
             return;
         }
-        if (_controller.continueWorkoutStart()) {
-            _startTimer.start(method(:reserveWorkoutStart), 150, false);
+        if (controller().continueWorkoutStart()) {
+            startTimerOnce().start(method(:reserveWorkoutStart), 150, false);
             return;
         }
-        if (!_controller.reserveWorkoutStart()) {
+        if (!controller().reserveWorkoutStart()) {
             finishWorkoutStart(false);
             return;
         }
-        _startTimer.start(method(:commitWorkoutStart), 150, false);
+        startTimerOnce().start(method(:commitWorkoutStart), 150, false);
     }
 
     public function commitWorkoutStart() as Void {
         if (!_startPending) {
             return;
         }
-        finishWorkoutStart(_controller.commitWorkoutStart(Time.now().value()));
+        finishWorkoutStart(controller().commitWorkoutStart(Time.now().value()));
     }
 
     // Same pattern for the Liftosaur key; the text is handed over once and not kept.
     public function afterKeyEntry(text as String, autoSync as Boolean) as Void {
         _pendingKeyText = text;
         _pendingKeySync = autoSync;
-        _startTimer.start(method(:runAfterKeyEntry), 250, false);
+        startTimerOnce().start(method(:runAfterKeyEntry), 250, false);
     }
 
     public function runAfterKeyEntry() as Void {
         var text = _pendingKeyText;
         _pendingKeyText = null;
-        var problem = _controller.saveKey(text);
+        var problem = controller().saveKey(text);
         if (problem == null && _pendingKeySync) {
             // Onboarding from Home: the stack is just Home, so no Settings refresh.
-            _controller.syncRoutines();
+            controller().syncRoutines();
             Navigator.feedback("Key saved · syncing");
             return;
         }
@@ -199,12 +247,12 @@ class NextSetApp extends Application.AppBase {
         if (_finishPending || _startPending) {
             return;
         }
-        if (_controller.hasPendingFinalization()) {
+        if (controller().hasPendingFinalization()) {
             retryPendingFinalization();
             return;
         }
-        if (!_controller.finish(outcome, Time.now().value())) {
-            var message = _controller.errorMessage();
+        if (!controller().finish(outcome, Time.now().value())) {
+            var message = controller().errorMessage();
             Navigator.feedback(message == null ? "Workout could not be finished" : message as String);
             return;
         }
@@ -213,26 +261,26 @@ class NextSetApp extends Application.AppBase {
     }
 
     public function retryPendingFinalization() as Void {
-        if (_finishPending || !_controller.retryFinalization()) {
+        if (_finishPending || !controller().retryFinalization()) {
             return;
         }
         _finishPending = true;
         // The workout is over (finish() stopped the draft timer with its commit): without the tick,
         // saving uses at most this timer and the sync timer.
         stopTimer();
-        _startTimer.start(method(:advanceFinalization), 150, false);
+        startTimerOnce().start(method(:advanceFinalization), 150, false);
     }
 
     public function advanceFinalization() as Void {
         _finishPending = false;
-        if (!_controller.hasPendingFinalization()) {
+        if (!controller().hasPendingFinalization()) {
             return;
         }
-        if (_controller.advanceFinalization()) {
-            var session = _controller.session() as Dictionary;
+        if (controller().advanceFinalization()) {
+            var session = controller().session() as Dictionary;
             Navigator.finalized(session["status"] as String);
-            _controller.resumeUploads();
-        } else if (_controller.errorMessage() == null) {
+            controller().resumeUploads();
+        } else if (controller().errorMessage() == null) {
             retryPendingFinalization();
         } else {
             WatchUi.requestUpdate();
@@ -248,7 +296,7 @@ class NextSetApp extends Application.AppBase {
             Navigator.overview();
             return;
         }
-        _controller.cancelWorkoutStart();
+        controller().cancelWorkoutStart();
         Navigator.home();
     }
 
@@ -262,7 +310,7 @@ class NextSetApp extends Application.AppBase {
     }
 
     private function sampleHr(hr as Number) as Void {
-        var session = _controller.session();
+        var session = controller().session();
         var id = session == null ? null : (session as Dictionary)["id"];
         if (!(id instanceof String)) {
             return;
@@ -293,7 +341,7 @@ class NextSetApp extends Application.AppBase {
     // BuzzLogic). Without a running tick timer the cue is a single buzz.
     public function buzz(double as Boolean) as Void {
         _buzzRepeatAt = null;
-        if (!_controller.vibrationEnabled() || !(Attention has :vibrate)) {
+        if (!controller().vibrationEnabled() || !(Attention has :vibrate)) {
             return;
         }
         try {
@@ -306,7 +354,7 @@ class NextSetApp extends Application.AppBase {
     }
 
     public function onTick() as Void {
-        if (!_controller.isWorkoutRunning()) {
+        if (!controller().isWorkoutRunning()) {
             stopTimer();
             return;
         }
@@ -315,17 +363,17 @@ class NextSetApp extends Application.AppBase {
         if (confirming && LiftosaurLogic.isDue(_confirmUntil, System.getTimer())) {
             confirmText = null;
         }
-        var checkpointDue = _controller.checkpointDue(Time.now().value());
-        var vibrate = _controller.onTick(Time.now().value(), !_suppressFirstAlert);
-        var preAlert = _controller.takePreRestAlert(Time.now().value(), !_suppressFirstAlert);
+        var checkpointDue = controller().checkpointDue(Time.now().value());
+        var vibrate = controller().onTick(Time.now().value(), !_suppressFirstAlert);
+        var preAlert = controller().takePreRestAlert(Time.now().value(), !_suppressFirstAlert);
         _suppressFirstAlert = false;
-        if (preAlert && _controller.vibrationEnabled() && Attention has :vibrate) {
+        if (preAlert && controller().vibrationEnabled() && Attention has :vibrate) {
             try {
                 Attention.vibrate([new Attention.VibeProfile(100, 400)]);
             } catch (error) {
             }
         }
-        if (vibrate && _controller.vibrationEnabled() && Attention has :vibrate) {
+        if (vibrate && controller().vibrationEnabled() && Attention has :vibrate) {
             try {
                 Attention.vibrate([new Attention.VibeProfile(100, 1000)]);
             } catch (error) {
@@ -337,7 +385,7 @@ class NextSetApp extends Application.AppBase {
             var blocked = vibrate || preAlert || checkpointDue;
             if (BuzzLogic.repeatDue(_buzzRepeatAt, nowMs, blocked)) {
                 _buzzRepeatAt = null;
-                if (_controller.vibrationEnabled() && Attention has :vibrate) {
+                if (controller().vibrationEnabled() && Attention has :vibrate) {
                     try {
                         Attention.vibrate([new Attention.VibeProfile(80, 200)]);
                     } catch (error) {
@@ -353,7 +401,7 @@ class NextSetApp extends Application.AppBase {
         var top = WatchUi.getCurrentView()[0];
         var hrChanged = hr != _lastHr && (top instanceof ExerciseView || top instanceof OverviewView);
         _lastHr = hr;
-        if (_controller.hasRestShown() || _controller.hasRunningTimed() || vibrate || confirming ||
+        if (controller().hasRestShown() || controller().hasRunningTimed() || vibrate || confirming ||
             hrChanged) {
             WatchUi.requestUpdate();
         }

@@ -7,19 +7,15 @@ import Toybox.WatchUi;
 // Screenshot build (monkey.demo.jungle, separate app id): fills the simulator with a made-up
 // program, starts a workout with two logged sets and shows the main screens in turn, 3 s each,
 // so they can be captured without button input. Never shipped.
+(:background)
 class DemoApp extends NextSetApp {
-    private var _cycle as Timer.Timer;
-    private var _adder as Timer.Timer;
+    // One timer for both jobs: the app itself uses up to three, and a fourth ends it.
+    private var _demoTimer as Timer.Timer? = null;
     private var _added as Number = 0;
     private var _screen as Number = 0;
 
     public function initialize() {
-        Application.Storage.clearValues();
-        seed();
-        UiFormat.demoHeartRate = 128;
         NextSetApp.initialize();
-        _cycle = new Timer.Timer();
-        _adder = new Timer.Timer();
     }
 
     // Chest Press: three warmups and seven working sets, all dots; one set per tick (watchdog).
@@ -27,11 +23,16 @@ class DemoApp extends NextSetApp {
         controller().addSet(demoEntry("Chest Press"));
         _added++;
         if (_added >= 4) {
-            _adder.stop();
+            (_demoTimer as Timer.Timer).stop();
+            (_demoTimer as Timer.Timer).start(method(:nextScreen), 3000, true);
         }
     }
 
-    public function onStart(state as Dictionary?) as Void {
+    // The data is seeded before the controller is made.
+    public function launch() as Void {
+        Application.Storage.clearValues();
+        seed();
+        UiFormat.demoHeartRate = 128;
         var controller = controller();
         var now = Time.now().value();
         var routineId = controller.routineIds()[0] as String;
@@ -42,12 +43,13 @@ class DemoApp extends NextSetApp {
             controller.completeDraft(row, 0, now);
             controller.completeDraft(row, 1, now);
         }
-        NextSetApp.onStart(state);
-        _cycle.start(method(:nextScreen), 3000, true);
-        _adder.start(method(:addDemoSet), 700, true);
+        NextSetApp.launch();
+        _demoTimer = new Timer.Timer();
+        (_demoTimer as Timer.Timer).start(method(:addDemoSet), 700, true);
     }
 
     public function getInitialView() as [WatchUi.Views] or [WatchUi.Views, WatchUi.InputDelegates] {
+        launch();
         return [new ExerciseView(demoEntry("Seated Row")), new WatchUi.BehaviorDelegate()];
     }
 

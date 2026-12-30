@@ -1040,6 +1040,34 @@ class LiftosaurSync {
         return ids == null ? 0 : ids.size();
     }
 
+    // Asked when the app closes (Reminder): true when the next launch would send a queued upload
+    // by itself. A workout is checked first, so closing during one reads no storage. A job stuck
+    // with an error does not count; one whose last request will just be retried does.
+    public function uploadWaiting() as Boolean {
+        if (_host.workoutBusy() || _uploadHeld || liftosaurKey() == null) {
+            return false;
+        }
+        var ids = _store.loadUploadQueue();
+        if (ids == null || _store.hasUnsupportedRecord() || _store.hasCorruptRecord()) {
+            return false;
+        }
+        for (var i = 0; i < ids.size(); i++) {
+            var job = _store.peekUpload(ids[i] as String);
+            if (_store.hasUnsupportedRecord() || _store.hasCorruptRecord()) {
+                return false;
+            }
+            if (job == null || Model.sameString(job["state"], Liftosaur.STATE_BLOCKED) ||
+                Model.sameString(job["state"], Liftosaur.STATE_DONE)) {
+                continue;
+            }
+            var error = job["lastError"];
+            if (error == null || LiftosaurLogic.retryableError(error)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The first queued upload that stopped on an error (blocked, mapping, program error...).
     private function stuckUpload() as Dictionary? {
         var ids = _store.loadUploadQueue();
@@ -1712,10 +1740,13 @@ class LiftosaurSync {
                 return;
             }
         }
+        var transport = LiftosaurLogic.transportError(responseCode);
         if (uploadId != null && job != null) {
             var failed = SessionLogic.copyDictionary(job as Dictionary);
-            failed["lastError"] = code != null && (code as String).length() <= 48 ?
-                code as String : "http-" + responseCode.toString();
+            // A failure that will be retried keeps the response code, not the server's word for
+            // it: uploadWaiting tells it from a stuck job by that.
+            failed["lastError"] = transport == Err.NONE && code != null &&
+                (code as String).length() <= 48 ? code as String : "http-" + responseCode.toString();
             if (!_store.saveUploadChecked(failed)) {
                 _uploadRequested = false;
                 _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
@@ -1723,7 +1754,6 @@ class LiftosaurSync {
                 return;
             }
         }
-        var transport = LiftosaurLogic.transportError(responseCode);
         _host.setErrorCode((responseCode == 401 || responseCode == 403) ? Err.LIFTOSAUR_UNAUTHORIZED :
             ((responseCode == -402 || responseCode == -403) ? Err.WORKOUT_UPLOAD_RESPONSE_TOO_LARGE :
                 (responseCode == 422 && code != null && Model.sameString(code, Liftosaur.ERR_PROGRAM_ERROR) ?

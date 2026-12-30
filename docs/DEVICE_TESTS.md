@@ -15,6 +15,11 @@ New in 0.7.0, on the Forerunner 965:
 - [ ] **Refresh at launch.** Change a weight in Liftosaur and open NextSet more than six hours after the last sync: the new weight is there. Without the phone the old routines stay and no error shows.
 - [ ] **Sync and upload under bad conditions.** Start a workout during a sync. Lose the phone connection during a request ("No response · will retry"). Leave the app during an upload: the workout arrives once. A workout that no longer fits the program does not hold back the next one.
 
+New after 0.7.0, on the Forerunner 965:
+
+- [ ] **Upload reminder.** Finish a workout without the phone, close NextSet, bring the phone back: within about 20 minutes the watch asks once "Workout not uploaded. Open NextSet?". Yes opens NextSet and the workout uploads, No ends it. Then once on a Connect IQ 3.4 watch.
+- [ ] **No reminder during another activity.** The same with one of Garmin's own activities running: no question until it is over. The simulator cannot show whether the background part sees that activity.
+
 Needs another watch or a special program:
 
 - [ ] **Forerunner 255 or 255S with a full week:** sync, open the app, START. Crash reports came from this watch (0.5.0 and 0.6.1, "Watchdog Tripped Error"); the fix is checked in the simulator only.

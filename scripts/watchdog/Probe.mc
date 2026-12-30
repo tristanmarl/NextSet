@@ -140,6 +140,8 @@ class Probe {
             case 42: return ["noactive", "ctl", "days", "menuday"];
             // 43 = menu: one exercise
             case 43: return ["noactive", "ctl", "days", "menuexercise"];
+            // 44 = close: four uploads waiting, three stuck
+            case 44: return ["noactive", "uploads4", "ctl", "close"];
         }
         return null;
     }
@@ -325,11 +327,28 @@ class Probe {
                 ["session-1", "session-2", "session-3"]}});
             return "";
         }
+        if (code.equals("uploads4")) {
+            // The worst case of closing: every job is read, only the last one still waits.
+            var fresh = Application.Storage.getValue("probe.job") as Dictionary;
+            for (var i = 1; i <= 4; i++) {
+                var payload = fresh["payload"] as Dictionary;
+                payload["sessionId"] = "session-" + i;
+                payload["lastError"] = i < 4 ? "program_changed" : null;
+                put("upload.session-" + i, fresh);
+            }
+            put("uploadq", {"v" => 1, "rev" => 1, "payload" => {"ids" =>
+                ["session-1", "session-2", "session-3", "session-4"]}});
+            return "";
+        }
+        if (code.equals("close")) {
+            getApp().probeClose();
+            return "reminder " + (Application.Storage.getValue("remind.until") != null);
+        }
         if (code.equals("launch")) {
+            // What getInitialView does before its view, with the controller made here.
             controllerFor();
             var c0 = _c as SessionController;
-            c0.resumeUploads();
-            c0.launchRefresh(1790760000);
+            getApp().launch();
             return c0.routineDays().size() + " days, " + (c0.session() != null) + " " + c0.errorMessage();
         }
         if (code.equals("ctl")) { controllerFor(); return "error " + (_c as SessionController).errorMessage(); }
