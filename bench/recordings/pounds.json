@@ -1,0 +1,234 @@
+[
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=1&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=2&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=3&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=1&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=2&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=3&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=1&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/history?cursor=end+1&limit=3"
+ },
+ {
+  "body": {
+   "dayInWeek": 1,
+   "programId": "program",
+   "startTime": "start",
+   "week": 1
+  },
+  "fault": null,
+  "headers": {
+   "content-type": "application/json",
+   "x-liftosaur-client": "nextset-watch/*",
+   "x-liftosaur-device-id": "*"
+  },
+  "method": "POST",
+  "path": "/workout/start"
+ },
+ {
+  "body": {
+   "sets": [
+    {
+     "completed": {
+      "reps": 5,
+      "weight": "135lb"
+     },
+     "entryId": "squat_barbell",
+     "setId": "set 1"
+    },
+    {
+     "completed": {
+      "reps": 5,
+      "weight": "135lb"
+     },
+     "entryId": "squat_barbell",
+     "setId": "set 2"
+    },
+    {
+     "completed": {
+      "reps": 5,
+      "weight": "67.5lb"
+     },
+     "entryId": "squat_barbell",
+     "setId": "set 3"
+    },
+    {
+     "completed": {
+      "reps": 8,
+      "weight": "97.5lb"
+     },
+     "entryId": "benchPress_barbell",
+     "setId": "set 4"
+    },
+    {
+     "completed": {
+      "reps": 8,
+      "weight": "97.5lb"
+     },
+     "entryId": "benchPress_barbell",
+     "setId": "set 5"
+    },
+    {
+     "completed": {
+      "reps": 10,
+      "weight": "20lb"
+     },
+     "entryId": "bicepCurl_cable",
+     "setId": "set 6"
+    },
+    {
+     "completed": {
+      "reps": 10,
+      "weight": "20lb"
+     },
+     "entryId": "bicepCurl_cable",
+     "setId": "set 7"
+    }
+   ]
+  },
+  "fault": null,
+  "headers": {
+   "content-type": "application/json",
+   "x-liftosaur-client": "nextset-watch/*",
+   "x-liftosaur-device-id": "*"
+  },
+  "method": "POST",
+  "path": "/workout/sets"
+ },
+ {
+  "body": {
+   "endTime": "end",
+   "intervals": [
+    [
+     "start",
+     "end"
+    ]
+   ],
+   "startTime": "start"
+  },
+  "fault": null,
+  "headers": {
+   "content-type": "application/json",
+   "x-liftosaur-client": "nextset-watch/*",
+   "x-liftosaur-device-id": "*"
+  },
+  "method": "POST",
+  "path": "/workout/finish"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=1&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=2&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=3&programId=program&week=1"
+ }
+]

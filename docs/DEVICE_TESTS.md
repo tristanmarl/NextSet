@@ -24,6 +24,7 @@ New after 0.7.0, on the Forerunner 965:
 
 Needs another watch or a special program:
 
+- [ ] **A day with 40 or more sets:** sync, log a set, upload. Garmin's simulator answers every reply over 16 KB with CIQ -402, such a day has 20 KB and more. Whether a real watch does the same is unknown; if so, such a day cannot be synced.
 - [ ] **Forerunner 255 or 255S with a full week:** sync, open the app, START. Crash reports came from this watch (0.5.0 and 0.6.1, "Watchdog Tripped Error"); the fix is checked in the simulator only.
 - [ ] **fenix 7 or fenix 8:** Test key and a sync. CIQ -200 was reported with 0.6.5; 0.6.6 changed the request headers, not yet confirmed by a user.
 - [ ] **Values not yet seen in a real upload:** RPE, prompted variables, one-sided timed sets, pounds, and progression after timed sets.

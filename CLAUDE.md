@@ -26,13 +26,34 @@ scripts/test.sh
 
 The runner has previously exited 1 after reporting all tests passed; inspect its PASS/FAIL summary. A build or simulator result is not a physical-watch result; do not log it in `docs/DEVICE_TESTS.md`.
 
-`scripts/watchdog.sh [--exact] [device] [steps]` checks that every heavy step stays below 75 % of the watchdog budget with worst-case data (default fr255s, about 40 seconds): all steps run in one go, each followed by a loop that uses the other 25 %, and only a step that dies is measured exactly. `--exact` measures the share of every step (about 5 minutes; for `docs/DEVICE_TESTS.md` and before a release). The limit is `watchdogCount` in the device's `simulator.json`: 120000 bytecodes per callback on fr255 and fr255s, 240000 on the other 65 watches. A normal app run in the simulator enforces it, the unit-test runner does not. Run the quick check after changes to sync, START, saving, upload or storage.
+`scripts/watchdog.sh [--exact] [device] [steps]` checks that every heavy step stays below 75 % of the watchdog budget with worst-case data (default fr255s, about 40 seconds): all steps run in one go, each followed by a loop that uses the other 25 %, and only a step that dies is measured exactly. `--exact` measures the share of every step (about 5 minutes; for `docs/DEVICE_TESTS.md` and before a release). The limit is `watchdogCount` in the device's `simulator.json`: 120000 bytecodes per callback on fr255 and fr255s, 240000 on the other 65 watches. A normal app run in the simulator enforces it, the unit-test runner does not. Run the quick check before a merge.
 
-One simulator for all sessions: `scripts/test.sh` and `scripts/watchdog.sh` take a place in a queue shared by every checkout and worktree (`scripts/sim.sh`, folder `/tmp/nextset-simulator-<uid>`; dead owners are skipped, `SIM_WAIT` seconds at most). Never start, close or `pkill` the simulator outside of it: wrap your own steps as `scripts/sim.sh <command>`, or source it and use `sim_acquire`, `sim_start`, `sim_run`, `sim_stop`, `sim_release`. Never two `monkeyc` at the same time.
+`scripts/check.sh` runs what the table under Development speed asks for before a commit, only for what changed; `--merge` and `--all` are the two rows below it. `scripts/test.sh UploadTests SetEditorTests` runs only these modules.
 
-While iterating, run only the test modules of the code you changed (`scripts/test.sh Module.test`); run the full suite on fr965 and fenix6xpro before a commit or merge.
+The simulator is shared by all sessions and projects on this Mac: `scripts/sim.sh` is a queue with two places, each with its own simulator, settings and storage. Never start, close or `pkill` a simulator outside of it. Scripts source it and use `sim_acquire`, `sim_start`, `sim_run`, `sim_stop`, `sim_release`; `scripts/sim.sh <command>` takes both places. ColdStart, TimeFirst and TimeFirst Pilot use the same file: change it in all four at once. At most two `monkeyc` at the same time, each with its own output folder.
 
-While iterating, build only `fr965` (454 px) and `fenix7s` (240 px, small screen); build `fr255s` (MIP, no vector fonts) and `fenix6xpro` (CIQ 3.4) once before committing. `TEST_DEVICE=fenix6xpro scripts/test.sh` runs the unit tests on a CIQ 3.4 watch. Every release also gets the local store `.iq` (`monkeyc -e -r -f monkey.jungle -o bin/release-X.Y.Z/NextSet-X.Y.Z.iq -y "$KEY"`). The demo build (`monkey.demo.jungle`) switches screens every 3 s for screenshots. After a release run `scripts/clean-bin.sh`: it keeps only the newest store `.iq`, `ciq-devices.zip` and device logs in `bin/`.
+`bench/run.sh [--device fr965] [scenario…]` runs the real app in the simulator against Liftosaur's real server code on this Mac: a robot presses the buttons, a judge compares watch and Liftosaur (`bench/README.md`; `bench/setup.sh` once, about 25 s per scenario). `bench/contract.sh` checks in 10 seconds, without the simulator, what NextSet relies on in Liftosaur. The app itself has no test switch: `bench/app/build.py` patches a throwaway copy, and stops with a message when a patched line changed. When to run it: see Development speed.
+
+While iterating, build only `fr965` (454 px) and `fenix7s` (240 px, small screen); build `fr255s` (MIP, no vector fonts) and `fenix6xpro` (CIQ 3.4) once before a merge. `TEST_DEVICE=fenix6xpro scripts/test.sh` runs the unit tests on a CIQ 3.4 watch. Every release also gets the local store `.iq` (`monkeyc -e -r -f monkey.jungle -o bin/release-X.Y.Z/NextSet-X.Y.Z.iq -y "$KEY"`). The demo build (`monkey.demo.jungle`) switches screens every 3 s for screenshots. After a release run `scripts/clean-bin.sh`: it keeps only the newest store `.iq`, `ciq-devices.zip` and device logs in `bin/`.
+
+## Development speed
+
+Short waits are a goal of their own, next to correctness. Not every check runs every time; every check runs before a release.
+
+| When | What runs |
+| --- | --- |
+| While working | a build for fr965 and the unit tests of the changed code; nothing for docs, texts and store files |
+| Before a commit | the full unit tests on fr965, once; for sync, START, saving, upload or storage also the one or two bench scenarios that touch it |
+| Before a merge to `main` | unit tests on fr965 and fenix6xpro, builds for fenix7s and fr255s, `bench/run.sh`, `scripts/watchdog.sh` |
+| Before a release | everything: the suite and the bench on fr965, fr255s and fenix6xpro, `bench/run.sh --all`, `--broken all`, `scripts/watchdog.sh --exact`, and a night of `bench/random.sh` |
+
+Simulator runs belong at the end of a piece of work, not after every step. A bug found there costs one more round; running everything each time costs that round always.
+
+- **Smallest check first.** Run the check that is most likely to fail and quickest to answer. A check that passed is not repeated on unchanged code.
+- **In parallel.** The simulator is the bottleneck: next to it run what does not need one (builds, `bun test`, `bench/contract.sh`, reading, writing). Compile before queueing for it, and never hold it while thinking.
+- **In the background.** Anything over a minute runs in the background while the work goes on.
+- **Split work by interface.** Two pieces that touch different files are done at the same time, after the interface between them is written down (as in `bench/README.md`).
+- **Slow checks are bugs.** When a check takes over a minute, or the same wait comes up a third time, find out where the time goes and fix that. Never by leaving out what the check proves.
 
 ## Architecture
 

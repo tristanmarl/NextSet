@@ -1,0 +1,101 @@
+[
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=1&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=2&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=3&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=1&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=2&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=3&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": "nophone",
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=1&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/workout/next?dayInWeek=1&programId=program&week=1"
+ },
+ {
+  "body": null,
+  "fault": null,
+  "headers": {
+   "x-liftosaur-client": "nextset-watch/*"
+  },
+  "method": "GET",
+  "path": "/history?cursor=end+1&limit=3"
+ }
+]

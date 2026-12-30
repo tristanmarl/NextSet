@@ -69,7 +69,7 @@ Four habits, and the design has to serve all of them without asking which one it
 | 28 | Saves on the watch | The phone closes the workout by itself | 1 |
 | 29 | Taps Finish on the phone | The watch vibrates once and opens Resume / Save / Discard with Save selected | 1 |
 | 30 | Finishes on the phone while the watch has unsent sets | As 29. The sets are missing in Liftosaur; the summary names them | 1 |
-| 31 | **Taps Finish on a phone that is not up to date**, before or after Save on the watch | **Liftosaur keeps the phone's version: the watch's sets and their progression are lost.** Rare, see [Check after the finish](#check-after-the-finish) | 1 |
+| 31 | **Taps Finish on a phone that is not up to date**, before or after Save on the watch | **Liftosaur keeps the phone's version: the watch's sets are lost, often their progression too.** Rare, see [Check after the finish](#check-after-the-finish) | 1 |
 | 32 | Discards on the watch | Discarded in Liftosaur too | 1 |
 | 33 | Deletes the workout on the phone | As 29, with Discard selected; the usual question follows | 1 |
 | 34 | **Does the whole day on both, the watch without a connection** | **Today Liftosaur gets the day twice and raises the weights twice.** See [The same day twice](#the-same-day-twice) | 1 |
@@ -127,9 +127,9 @@ These facts shape the design. In the harness each one becomes a test.
 | Added sets get new ids, removed ones disappear, and ids move along when the order changes. | tested | Merging by set id works for steps 2 and 3. |
 | Adding a set to an exercise whose `entryId` appears twice is refused: `409 ambiguous_entry`. A program cannot contain such a pair, and an exercise added on the phone gets a random id of its own. | tested | Practically impossible; the set then stays on the watch. |
 | **A phone that is not up to date can undo a confirmed set.** It swaps an exercise in which the watch has just logged: the logged set is open again. It removes the set or the exercise: gone. Editing a target or note, reordering, adding or ticking other sets does no harm. | tested | The merge has to tell this from an un-tick |
-| **A phone that is not up to date and taps Finish** stores its own version. The watch's confirmed sets are missing and their progression is undone, also when the watch had finished the workout before. A tick on the phone before that is enough to sync it, and after a sync a finished workout is no longer offered. | tested | Check after the finish |
+| **A phone that is not up to date and taps Finish** stores its own version. The watch's confirmed sets are missing, also when the watch had finished the workout before. Their progression is missing too when the watch had not finished; when it had, it is undone only if the phone's finish changes the program itself. A tick on the phone before that is enough to sync it, and after a sync a finished workout is no longer offered. | tested | Check after the finish |
 | The newest history record is small: about 400 bytes for three exercises (`GET /history?limit=1`). | tested | Cheap to look at before and after |
-| Writing a record back (`PUT /history/{id}`) restores the sets, not the progression. Deleting it and sending the workout again restores both, but exercises that had already progressed do so a second time. | tested | Two kinds of repair |
+| Writing a record back (`PUT /history/{id}`) restores the sets, not the progression. Deleting it and sending the workout again restores both, but exercises that had already progressed do so a second time if their progression adds to the program's weight (`weights += 2.5kg`). With `lp` the result is right, it starts from the lifted weight. | tested | Two kinds of repair |
 | **A day that is already finished can be started again** with another `startTime`: two records, and the weights go up twice. | tested | The same day twice |
 | **Values typed into an open set** are not returned as such: `weight` and `reps` stay the target and `completed` is null. But `plates` and `loading.total` follow the typed weight. | tested | `loading.exact` is true and `loading.total` differs from `weight`: a typed weight. Not with weights the plates cannot make (`exact` is false then, as with an odd target) and not for exercises without equipment |
 | **A set completed without `weight` or `reps`** gets the typed value, or the target when nothing was typed. After Delete or an un-tick it gets the **old logged values** again. | tested | Leave out what the lifter did not change, but only for a set that was never logged. Not documented, so a contract test watches it |
@@ -268,9 +268,10 @@ finished upload job stays on the watch until this check is done.
 It takes a phone whose first action after the watch's sets is Finish, before it has synced. That should be rare, so
 the first version only tells. If the beta shows that it happens, a "Restore?" follows:
 
-- **No logged set left in the record:** delete it and send the workout again. Sets and progression are right.
-- **Some sets left:** write the missing ones into the record and say that the next weights need a look. Sending
-  everything again would raise the weights of the other exercises twice.
+- **The watch had not finished, and no logged set is left in the record:** delete it and send the workout again
+  with the weights that were lifted. Sets and progression are right.
+- **Everything else**, also when the answer to the watch's finish got lost: write the missing sets into the
+  record and say that the next weights need a look. Sending everything again could raise weights twice.
 
 ### The same day twice
 
@@ -410,6 +411,8 @@ phone does.
 
 ## Test harness
 
+How to use it: [bench/README.md](../bench/README.md).
+
 The harness comes **first** and runs against the app that is in the store today. That gives a baseline,
 and it may find bugs that already exist.
 
@@ -433,12 +436,12 @@ flowchart LR
 
 | Part | How | State |
 | --- | --- | --- |
-| **Server** | Liftosaur's own request handler (`getRawHandler`) with the in-memory database of its tests (`buildMockDi`), behind a small HTTP wrapper. Pinned commit, cloned outside the repo | **Runs** as a prototype, starts within seconds |
-| **Fault proxy** | Per request: drop before the server, drop the reply, delay, repeat, cut the JSON, answer 401 / 429 / 500, or ask the app to act as if it got a Connect IQ code (-104, -300, -402, -403) | Simple |
-| **Phone player** | Liftosaur's own app code without its screens (`MockReducer`, `Thunk_sync2`), so taps, merging and syncing are the real ones. It can be held back on purpose to play a phone that is not up to date | **Runs** as a prototype: about 45 short cases in seconds |
-| **Robot** | `WatchUi.getCurrentView()` (API 3.4) returns the active delegate; the robot calls its `onStartKey`, `onUpKey` and so on. It fetches its script from the server, so one build runs every scenario | Checked in the SDK docs |
-| **Bench build** | A throwaway copy, patched like `scripts/watchdog/probe.py` does today: server address, short waits, robot, own app id. The store app gets no test switch | Known method |
-| **Judge** | Compares the watch's session and history with Liftosaur's history and the list of actions | |
+| **Server** | Liftosaur's own request handler (`getRawHandler`) with the in-memory database of its tests (`buildMockDi`), behind a small HTTP wrapper. Pinned commit, cloned outside the repo | Runs, `bench/server/` |
+| **Fault proxy** | Per request: drop before the server, drop the reply, delay, repeat, cut the JSON, answer 401 / 429 / 500, or ask the app to act as if it got a Connect IQ code (-104, -300, -402, -403) | Runs, without "repeat" |
+| **Phone player** | Liftosaur's own app code without its screens (`MockReducer`, `Thunk_sync2`), so taps, merging and syncing are the real ones. It can be held back on purpose to play a phone that is not up to date | Runs, `bench/server/world.ts` |
+| **Robot** | `WatchUi.getCurrentView()` (API 3.4) returns the active delegate; the robot calls its `onStartKey`, `onUpKey` and so on. It fetches its script from the server, so one build runs every scenario | Runs, `bench/app/Robot.mc` |
+| **Bench build** | A throwaway copy, patched like `scripts/watchdog/probe.py` does today: server address, short waits, robot, own app id. The store app gets no test switch | Runs, `bench/app/build.py` |
+| **Judge** | Compares the watch's session and history with Liftosaur's history and the list of actions | Checks 1 to 6 run, 7 is open |
 
 Setting up the server takes a sparse clone, `bun install --ignore-scripts`, a copy of `localdomain.default.js`,
 `scripts/build-markdown.js`, and one bundle in which the phone app's native modules are replaced by the stubs
@@ -468,7 +471,7 @@ own account and key, so no real key is ever involved.
 | --- | --- |
 | **Journeys** | Every row of [the journeys](#how-people-use-watch-and-phone-together) that says step 1, 2 or 3, once with the phone up to date and once with it held back |
 | **Today's app** | Full workout; offline workout; four queued workouts; restart during each request; discard; program changed before the upload |
-| **Likely bug found while reading** | A day with 60 sets including warmups, plus one set added on the watch, everything logged: `canAddSet` does not count warmups, `Model.validMappedJob` does, so the upload would be refused for good. Not reproduced yet |
+| **More than 60 sets** | A day with 60 sets including warmups, plus one set added on the watch, everything logged. The upload was refused for good until 0.8.0 |
 | **Send** | Phone gone for one set, for the whole middle, at Save, at Discard; reply lost after each kind of request; correct and delete before and after confirmation; RPE and prompted variables; timed and one-sided sets; pounds; an older upload waiting at START |
 | **Crash** | App killed after each stored write and each request, then started again |
 | **Phone ends it** | Finished or discarded on the phone while resting, while a set is logged offline, during Save |

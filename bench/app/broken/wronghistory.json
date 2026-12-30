@@ -1,0 +1,12 @@
+{
+    "about": "The watch's history keeps one rep more than was logged. Check 3 must fail.",
+    "scenario": "full",
+    "check": "3",
+    "patches": [
+        {
+            "file": "SessionLogic.mc",
+            "old": "                archivedSlots.add({\"completed\" => (slots[j] as Dictionary)[\"completed\"]});",
+            "new": "                var kept = (slots[j] as Dictionary)[\"completed\"];\n                if (kept instanceof Dictionary && kept[\"reps\"] instanceof Number) {\n                    kept = copyDictionary(kept as Dictionary);\n                    kept[\"reps\"] = (kept[\"reps\"] as Number) + 1;\n                }\n                archivedSlots.add({\"completed\" => kept});"
+        }
+    ]
+}

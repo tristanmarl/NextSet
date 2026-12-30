@@ -1,0 +1,12 @@
+{
+    "about": "The history is not asked for the day. Check 4 must fail.",
+    "scenario": "sameday",
+    "check": "4",
+    "patches": [
+        {
+            "file": "LiftosaurSync.mc",
+            "old": "        if (job[\"addAgain\"] == true) {",
+            "new": "        if (true) {"
+        }
+    ]
+}

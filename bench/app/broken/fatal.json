@@ -1,0 +1,12 @@
+{
+    "about": "The app crashes in the upload. Check 6 must fail.",
+    "scenario": "full",
+    "check": "6",
+    "patches": [
+        {
+            "file": "LiftosaurSync.mc",
+            "old": "    private function postUploadSets(id as String, job as Dictionary) as Void {\n",
+            "new": "    private function postUploadSets(id as String, job as Dictionary) as Void {\n        var nothing = null;\n        (nothing as Dictionary).size();\n"
+        }
+    ]
+}

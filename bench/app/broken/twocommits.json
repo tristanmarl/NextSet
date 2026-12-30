@@ -1,0 +1,12 @@
+{
+    "about": "Logging a set commits twice. Check 5 must fail.",
+    "scenario": "full",
+    "check": "5",
+    "patches": [
+        {
+            "file": "SessionController.mc",
+            "old": "        recordSetLap(entryId, slot);\n        return true;\n    }\n\n    public function correctSet",
+            "new": "        commit(candidate as Dictionary);\n        recordSetLap(entryId, slot);\n        return true;\n    }\n\n    public function correctSet"
+        }
+    ]
+}

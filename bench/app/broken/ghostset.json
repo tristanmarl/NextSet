@@ -1,0 +1,12 @@
+{
+    "about": "The upload also marks a set of an exercise nobody logged. Check 2 must fail.",
+    "scenario": "partial",
+    "check": "2",
+    "patches": [
+        {
+            "file": "UploadLogic.mc",
+            "old": "        next[\"setsBody\"] = {\"sets\" => bodySets};",
+            "new": "        for (var p = 0; p < claimed.size(); p++) {\n            if (claimed[p] == 0) {\n                var other = entries[p] as Dictionary;\n                bodySets.add({\"entryId\" => other[\"entryId\"],\n                    \"setId\" => (workingSets(other)[0] as Dictionary)[\"setId\"],\n                    \"completed\" => {\"reps\" => 1, \"weight\" => \"20kg\"}});\n                break;\n            }\n        }\n        next[\"setsBody\"] = {\"sets\" => bodySets};"
+        }
+    ]
+}

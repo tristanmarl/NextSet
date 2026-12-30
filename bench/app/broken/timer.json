@@ -1,0 +1,12 @@
+{
+    "about": "Every logged set leaves a timer running, a watch allows three. Check 6 must fail.",
+    "scenario": "full",
+    "check": "6",
+    "patches": [
+        {
+            "file": "SessionController.mc",
+            "old": "        recordSetLap(entryId, slot);\n        return true;\n    }\n\n    public function correctSet",
+            "new": "        new BenchTimer().start(method(:flushDraft), 600000, false);\n        recordSetLap(entryId, slot);\n        return true;\n    }\n\n    public function correctSet"
+        }
+    ]
+}
