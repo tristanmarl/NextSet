@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Helper of scripts/watchdog.sh.
+watch <checkout> <dir>: the copy for a real watch ("NextSet Probe", scripts/watch-probe.sh).
 build <checkout> <dir> <spare> [steps]: a copy of the app that runs Probe.mc instead of its own
 start; spare is the share of the budget a step must leave (0: measure exactly), steps a regular
 expression for the names of the steps to measure.
@@ -18,13 +19,29 @@ def names():
     return dict(re.findall(r'^\s*// (\d+) = (.*)$', open(os.path.join(HERE, "Probe.mc")).read(), re.M))
 
 
-def build(src, dst, spare, steps):
+def short(name):
+    """A measurement's name, short enough for a line on the watch."""
+    for old, new in ((", last weights lost", " (lost)"), (" of four workouts", ""), (" of eight days", " (8)"),
+                     ("the ", ""), (" reply", ""), ("upload step after", "upload after"), ("waiting", "wait")):
+        name = name.replace(old, new)
+    return name
+
+
+def build(src, dst, spare, steps, watch=False):
     for name in ("source", "resources", "resources-launcher40", "monkey.jungle"):
         subprocess.check_call(["cp", "-R", os.path.join(src, name), dst])
-    # Its own app id: the probe never touches the data of a NextSet in the simulator.
+    # Its own app id: the probe never touches the data of a NextSet in the simulator or on a watch.
     manifest = open(os.path.join(src, "manifest.xml")).read()
-    manifest = re.sub(r'(<iq:application[^>]*?\sid=")[^"]+', r"\g<1>0f0e0d0c0b0a09080706050403020101", manifest, count=1)
+    manifest = re.sub(r'(<iq:application[^>]*?\sid=")[^"]+', r"\g<1>0f0e0d0c0b0a0908070605040302010" + ("2" if watch else "1"),
+                      manifest, count=1)
     open(os.path.join(dst, "manifest.xml"), "w").write(manifest)
+
+    if watch:
+        path = os.path.join(dst, "resources/strings/strings.xml")
+        strings = open(path).read()
+        if ">NextSet</string>" not in strings:
+            sys.exit("strings.xml changed, adapt scripts/watchdog/probe.py: AppName")
+        open(path, "w").write(strings.replace(">NextSet</string>", ">NextSet Probe</string>", 1))
 
     # Raw sets with every field Liftosaur sends, from the unit tests.
     fixture = open(os.path.join(src, "tests/Phase2Tests.mc")).read()
@@ -36,6 +53,10 @@ def build(src, dst, spare, steps):
     if steps:
         only = [n for n, name in names().items() if name.startswith("seed") or re.search(steps, name)]
         probe = probe.replace("ONLY = [] as", "ONLY = [%s] as" % ", ".join(only))
+    if watch:
+        table = ", ".join('%s => "%s"' % (n, short(name)) for n, name in names().items())
+        probe = probe.replace("const WATCH = false;", "const WATCH = true;")
+        probe = probe.replace("NAMES = {} as", "NAMES = {%s} as" % table)
     probe += "\nmodule Seed {\n" + fixture.replace("phase2ApiSet", "rawSet") + '''
     function apiSet(id as String, index as Number) as Dictionary {
         return rawSet(id, index, "60kg", 10, null, false, false);
@@ -57,7 +78,8 @@ def build(src, dst, spare, steps):
          "    public function probeClose() as Void { var p = _probe; _probe = null; onStop(null); _probe = p; }\n\n"
          "    public function onStart("),
         ("    public function onStop(state as Dictionary?) as Void {\n",
-         "    public function onStop(state as Dictionary?) as Void {\n        if (_probe != null) { return; }\n"),
+         "    public function onStop(state as Dictionary?) as Void {\n"
+         "        if (_probe != null) { (_probe as Probe).stop(); return; }\n"),
         # The probe runs instead of the launch. From here, not from onStart: the background
         # process runs that too. A reminder a measured step left behind goes first.
         ("    public function getInitialView() as [Views] or [Views, InputDelegates] {\n",
@@ -65,7 +87,7 @@ def build(src, dst, spare, steps):
          "        Reminder.cancel();\n"
          '        Prefs.useTestStore({"saveGarminActivity" => false, "liftosaurKey" => "test_fake_key_0000"});\n'
          "        _probe = new Probe();\n        _probe.start();\n"
-         "        if (_probe != null) { return [new ProbeView()]; }\n"),
+         "        if (_probe != null) { return (_probe as Probe).views(); }\n"),
     ):
         if old not in app:
             sys.exit("NextSetApp.mc changed, adapt scripts/watchdog/probe.py: " + old.strip())
@@ -135,7 +157,9 @@ def report(log, limit):
     sys.exit(1 if bad or not done else 0)
 
 
-if sys.argv[1] == "build":
+if sys.argv[1] == "watch":
+    build(sys.argv[2], sys.argv[3], 0, "", True)
+elif sys.argv[1] == "build":
     build(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5] if len(sys.argv) > 5 else "")
 else:
     report(sys.argv[2], int(sys.argv[3]))

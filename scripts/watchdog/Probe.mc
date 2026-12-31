@@ -1,15 +1,35 @@
 import Toybox.Application;
+import Toybox.Attention;
+import Toybox.Graphics;
 import Toybox.Lang;
+import Toybox.Math;
 import Toybox.StringUtil;
 import Toybox.System;
 import Toybox.Timer;
 import Toybox.WatchUi;
 
 class ProbeView extends WatchUi.View {
-    public function initialize() { View.initialize(); }
+    private var _probe as Probe;
+    public function initialize(probe as Probe) { View.initialize(); _probe = probe; }
+    public function onUpdate(dc as Graphics.Dc) as Void {
+        if (WATCH) { _probe.draw(dc); }
+    }
+}
+
+// Watch mode: UP/DOWN page, START runs again, BACK leaves. Keys only, so that a touch loses nothing.
+class ProbeKeys extends WatchUi.InputDelegate {
+    private var _probe as Probe;
+    public function initialize(probe as Probe) { InputDelegate.initialize(); _probe = probe; }
+    public function onKey(event as WatchUi.KeyEvent) as Boolean { return _probe.key(event.getKey()); }
 }
 
 const VERSION = 1;
+// Watch mode (scripts/watch-probe.sh): no counting loop; times the measured steps on a real watch.
+// probe.py sets WATCH and fills NAMES from the comments above the cases.
+const WATCH = false;
+const NAMES = {} as Dictionary<Number, String>;
+const ROUNDS = 3;
+const ROWS = 4;
 
 // Built into a throwaway copy of the app by scripts/watchdog.sh; never part of a release.
 // Watchdog budget per step, with worst-case data. Each measurement: setup codes, each in a callback
@@ -39,7 +59,21 @@ class Probe {
     private const SETS = 4;
     private const WU = 2;
 
+    // Watch mode. Job 0 and 1 are the seeds, then LIST once per round. Not in it: 41-43 (push views)
+    // and 44 (close, which registers a background reminder).
+    private const LIST = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+        23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 45] as Array<Number>;
+    private var _k as Number = 0;
+    private var _running as Boolean = false;
+    private var _page as Number = 0;
+    private var _memory as String = "";
+
     public function initialize() { _timer = new Timer.Timer(); }
+
+    public function views() as [WatchUi.Views] or [WatchUi.Views, WatchUi.InputDelegates] {
+        if (WATCH) { return [new ProbeView(self), new ProbeKeys(self)]; }
+        return [new ProbeView(self)];
+    }
 
     // [setup..., measured]. The comment above a case is its name in the report. 0 and 1 store the
     // data once: days of 60 sets (warmups included), 32 cached exercises, four finished workouts.
@@ -169,6 +203,10 @@ class Probe {
     }
 
     public function start() as Void {
+        if (WATCH) {
+            startWatch();
+            return;
+        }
         if (Application.Storage.getValue("probe.v") != VERSION) { Application.Storage.clearValues(); }
         Application.Storage.setValue("probe.v", VERSION);
         var at = Application.Storage.getValue("probe.m");
@@ -191,6 +229,12 @@ class Probe {
 
     private function begin(m as Number) as Void {
         while (ONLY.size() > 0 && plan(m) != null && ONLY.indexOf(m) < 0) { m++; }
+        reset(m);
+        System.println("free " + System.getSystemStats().freeMemory / 1024 + " KB");
+        if (_spare > 0 && _q != null) { Application.Storage.setValue("probe.open", m); }
+    }
+
+    private function reset(m as Number) as Void {
         _m = m;
         _q = plan(m);
         // As in a new launch: nothing of the measurement before stays in memory.
@@ -204,8 +248,6 @@ class Probe {
         _set = 0;
         _warmup = 0;
         _started = 0;
-        System.println("free " + System.getSystemStats().freeMemory / 1024 + " KB");
-        if (_spare > 0 && _q != null) { Application.Storage.setValue("probe.open", m); }
     }
 
     public function step() as Void {
@@ -235,6 +277,247 @@ class Probe {
         System.println("ok " + text);
         burn(_spare);
         System.println("fits " + _m);
+    }
+
+    private function jobs() as Number { return 2 + LIST.size() * ROUNDS; }
+
+    private function job(k as Number) as Number { return k < 2 ? k : LIST[(k - 2) % LIST.size()]; }
+
+    // [failure or null, lowest free KB, ms of each round]
+    private function result(m as Number) as Array? { return Application.Storage.getValue("w.r" + m) as Array?; }
+
+    private function startWatch() as Void {
+        if (Application.Storage.getValue("probe.v") != VERSION) { clear(); }
+        var stats = System.getSystemStats();
+        _memory = stats.freeMemory / 1024 + "/" + stats.totalMemory / 1024 + " KB";
+        var next = Application.Storage.getValue("w.next");
+        var k = next instanceof Number ? next as Number : 0;
+        // Only a crash leaves it: an orderly exit deletes it (stop).
+        var open = Application.Storage.getValue("w.open");
+        if (open instanceof Array) {
+            var m = (open as Array)[0] as Number;
+            var r = result(m);
+            if (r == null) { r = [null, 9999]; }
+            r[0] = "CRASHED in " + (open as Array)[1];
+            Application.Storage.setValue("w.r" + m, r);
+            Application.Storage.deleteValue("w.open");
+            // Without the seeds nothing can be measured.
+            k = k < 2 ? jobs() : k + 1;
+            Application.Storage.setValue("w.next", k);
+        } else if (k < 2) {
+            // Left during the seeds: they start over.
+            clear();
+            k = 0;
+        }
+        if (k >= jobs()) {
+            report();
+        } else {
+            measure(k);
+        }
+    }
+
+    private function clear() as Void {
+        Application.Storage.clearValues();
+        Application.Storage.setValue("probe.v", VERSION);
+    }
+
+    private function measure(k as Number) as Void {
+        beginJob(k);
+        _running = true;
+        _timer.start(method(:watchStep), 50, true);
+    }
+
+    private function beginJob(k as Number) as Void {
+        // A step that crashed once is not tried again.
+        while (k >= 2 && k < jobs()) {
+            var r = result(job(k));
+            if (r == null || r[0] == null || (r[0] as String).find("CRASHED") == null) { break; }
+            k++;
+        }
+        // No tick of the workout before, and no trace that would hold back the next launch step.
+        getApp().stopTimer();
+        Breadcrumb.leave();
+        Breadcrumb.clearLast();
+        reset(job(k));
+        if (k >= jobs()) { _q = null; }
+        _k = k;
+        Application.Storage.setValue("w.next", k);
+        try {
+            if (Attention has :backlight) { Attention.backlight(true); }
+        } catch (error) {
+            // AMOLED watches refuse after a while: the screen goes dark, the run goes on.
+        }
+        WatchUi.requestUpdate();
+    }
+
+    public function watchStep() as Void {
+        if (_q == null) {
+            _timer.stop();
+            _running = false;
+            report();
+            return;
+        }
+        var q = _q as Array;
+        if (q.size() == 0) {
+            Application.Storage.deleteValue("w.open");
+            beginJob(_k + 1);
+            return;
+        }
+        var code = q[0] as String;
+        _q = q.slice(1, null);
+        Application.Storage.setValue("w.open", [_m, code]);
+        if (q.size() > 1 || _k < 2) {
+            run(code);
+            return;
+        }
+        var from = System.getTimer();
+        var text = run(code);
+        var ms = System.getTimer() - from;
+        var free = System.getSystemStats().freeMemory / 1024;
+        var r = result(_m);
+        if (r == null) { r = [null, free]; }
+        if (!text.equals(EXPECTED[_m])) {
+            r[0] = "FAILED: " + text;
+            System.println(_m + " " + r[0]);
+        }
+        if (free < (r[1] as Number)) { r[1] = free; }
+        r.add(ms);
+        Application.Storage.setValue("w.r" + _m, r);
+    }
+
+    // What the measured step returns when it did its work; anything else is a failure.
+    private const EXPECTED = {
+        2 => "true", 3 => "sync-1-d1", 4 => "true", 5 => "true null", 6 => "8",
+        7 => "8 days, false null", 8 => "8 days, false null", 9 => "upload_preview null",
+        10 => "8 days, true null", 11 => "8 days, true null", 12 => "upload_preview null",
+        13 => "prepare true null", 14 => "cache read", 15 => "reserve true", 16 => "commit true",
+        17 => "prepare true null", 18 => "cache read", 19 => "reserve true", 20 => "commit true",
+        21 => "true", 22 => "true", 23 => "true true",
+        24 => "advanced false null pending true", 25 => "advanced false null pending true",
+        26 => "advanced false null pending true", 27 => "advanced false null pending true",
+        28 => "advanced true null pending false", 29 => "advanced false null pending true",
+        30 => "advanced false null pending true", 31 => "advanced false null pending true",
+        32 => "upload_preview -> null null", 33 => "upload_history null",
+        34 => "upload_start -> null null", 35 => "upload_sets null", 36 => "upload_finish null",
+        37 => "upload_finish -> sync_next null", 38 => "4", 39 => "true", 40 => "3 false",
+        45 => "upload_history -> upload_start null"
+    } as Dictionary<Number, String>;
+
+    // From onStop: leaving is not a crash.
+    public function stop() as Void {
+        if (WATCH && _running) { Application.Storage.deleteValue("w.open"); }
+    }
+
+    public function key(key as WatchUi.Key) as Boolean {
+        if (key != WatchUi.KEY_UP && key != WatchUi.KEY_DOWN && key != WatchUi.KEY_ENTER) { return false; }
+        if (_running) { return true; }
+        if (key == WatchUi.KEY_ENTER) {
+            clear();
+            _page = 0;
+            measure(0);
+        } else {
+            var pages = 1 + (LIST.size() + ROWS - 1) / ROWS;
+            _page = (_page + (key == WatchUi.KEY_DOWN ? 1 : pages - 1)) % pages;
+            WatchUi.requestUpdate();
+        }
+        return true;
+    }
+
+    private function name(m as Number) as String {
+        var text = NAMES[m];
+        return text == null ? "step " + m : text as String;
+    }
+
+    // [min, median, max] of a result, or null without a time.
+    private function times(r as Array?) as Array<Number>? {
+        if (r == null || r.size() < 3) { return null; }
+        var all = r.slice(2, null) as Array<Number>;
+        for (var i = 1; i < all.size(); i++) {
+            for (var j = i; j > 0 && all[j - 1] > all[j]; j--) {
+                var swap = all[j];
+                all[j] = all[j - 1];
+                all[j - 1] = swap;
+            }
+        }
+        return [all[0], all[all.size() / 2], all[all.size() - 1]];
+    }
+
+    private var _summary as Array = [];
+
+    // The summary page, and the same results as lines for a log file on the watch.
+    private function report() as Void {
+        var slow = 0;
+        var slowName = "";
+        var low = 9999;
+        var failed = 0;
+        var firstFailed = "";
+        var firmware = System.getDeviceSettings().firmwareVersion;
+        var version = firmware[0] + "." + firmware[1].format("%02d");
+        System.println("PROBE fw " + version + " free/total " + _memory + " (step|min|median|max ms|free KB|failure)");
+        var all = [0, 1] as Array<Number>;
+        all.addAll(LIST);
+        for (var i = 0; i < all.size(); i++) {
+            var m = all[i];
+            var r = result(m);
+            var t = times(r);
+            var failure = r == null ? (m < 2 ? null : "not run") : r[0];
+            if (failure != null) {
+                failed++;
+                if (firstFailed.equals("")) { firstFailed = m < 2 ? "seed " + failure : name(m); }
+            }
+            if (t != null && t[1] >= slow) { slow = t[1]; slowName = name(m); }
+            if (r != null && (r[1] as Number) < low) { low = r[1] as Number; }
+            if (m >= 2) {
+                System.println(m + " " + name(m) + "|" + (t == null ? "-|-|-" : t[0] + "|" + t[1] + "|" + t[2]) +
+                    "|" + (t == null ? "-" : r[1]) + "|" + (failure == null ? "" : failure));
+            }
+        }
+        _summary = [["slowest " + slow + " ms", false], [slowName, false], ["lowest free " + low + " KB", false],
+            [failed + " failed", failed > 0], [firstFailed, true], ["FW " + version + " · " + _memory, false]];
+        System.println("PROBE DONE");
+        WatchUi.requestUpdate();
+    }
+
+    public function draw(dc as Graphics.Dc) as Void {
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
+        dc.clear();
+        var h = dc.getFontHeight(Graphics.FONT_XTINY);
+        var lines = [] as Array;
+        if (_running) {
+            var total = LIST.size() * ROUNDS;
+            lines = [["Measuring", false], [_k < 2 ? "preparing data" : name(_m), false],
+                [(_k < 2 ? 0 : _k - 1) + "/" + total, false]];
+        } else if (_page == 0) {
+            lines = _summary;
+        } else {
+            for (var i = (_page - 1) * ROWS; i < _page * ROWS && i < LIST.size(); i++) {
+                var r = result(LIST[i]);
+                var t = times(r);
+                var bad = r == null || r[0] != null;
+                var value = r == null ? "not run" : (bad ? ((r[0] as String).find("CRASHED") == null ? "FAILED" : "CRASHED") :
+                    (t as Array<Number>)[1] + " ms · " + r[1] + " KB");
+                lines.add([name(LIST[i]), bad]);
+                lines.add([value, bad]);
+            }
+        }
+        var y = (dc.getHeight() - lines.size() * h) / 2;
+        for (var i = 0; i < lines.size(); i++) {
+            var line = lines[i] as Array;
+            var text = line[0] as String;
+            // The width of the round screen at the far edge of this line.
+            var r = dc.getWidth() / 2;
+            var top = (y + i * h - r).abs();
+            var bottom = (y + (i + 1) * h - r).abs();
+            var edge = top > bottom ? top : bottom;
+            var width = 2 * Math.sqrt(r * r - edge * edge).toNumber() - 8;
+            var font = dc.getTextWidthInPixels(text, Graphics.FONT_XTINY) > width ? UiFormat.captionFont() :
+                Graphics.FONT_XTINY;
+            // Result pages: the value under its name is gray.
+            var color = line[1] == true ? Graphics.COLOR_RED :
+                (!_running && _page > 0 && i % 2 == 0 ? Graphics.COLOR_LT_GRAY : Graphics.COLOR_WHITE);
+            dc.setColor(color, Graphics.COLOR_TRANSPARENT);
+            dc.drawText(r, y + i * h, font, text, Graphics.TEXT_JUSTIFY_CENTER);
+        }
     }
 
     // Uses up the budget: this many rounds, or all that is left (0).
