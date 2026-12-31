@@ -2,6 +2,8 @@
 
 # NextSet: Unofficial Liftosaur Companion
 
+[![Lint](https://github.com/tristanmarl/NextSet/actions/workflows/lint.yml/badge.svg?branch=main)](https://github.com/tristanmarl/NextSet/actions/workflows/lint.yml)
+
 **Log your [Liftosaur](https://www.liftosaur.com) workouts on your Garmin watch.**
 
 NextSet is a Connect IQ watch app for strength training. It downloads the current week of your Liftosaur program to the watch. You log every set with the buttons, and the finished workout goes straight back to Liftosaur, so progression, 1RMs and your next day update as if you had used the Liftosaur app. Garmin Connect still gets an activity with heart rate and duration.

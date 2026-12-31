@@ -1,0 +1,32 @@
+# Lints the Monkey C code. Needs neither the Connect IQ SDK nor a key. An exception is a comment in the code:
+# // rafiki: ignore[rule] reason
+name: Lint
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      # https://github.com/bombsimon/rafiki/releases: change both together.
+      VERSION: 0.4.4
+      SHA256: a88794d0f682c01169a79f50b8b7257b7f29ed17863eba4eaf2107c5ef8df9a2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install rafiki
+        run: |
+          file=rafiki-x86_64-unknown-linux-gnu.tar.xz
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" "https://github.com/bombsimon/rafiki/releases/download/$VERSION/$file"
+          echo "$SHA256  $RUNNER_TEMP/$file" | sha256sum --check
+          mkdir "$RUNNER_TEMP/rafiki"
+          tar -xf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/rafiki" --strip-components 1
+      - name: Lint
+        run: '"$RUNNER_TEMP/rafiki/rafiki" lint'
