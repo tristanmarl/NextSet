@@ -55,6 +55,7 @@ class NextSetApp extends Application.AppBase {
         try {
             Application.Storage.setValue("hint.load", true);
         } catch (error) {
+            // Not stored: the hint shows once more after a restart.
         }
     }
 
@@ -69,6 +70,7 @@ class NextSetApp extends Application.AppBase {
         try {
             focusHintSeen = Application.Storage.getValue("hint.load") == true;
         } catch (error) {
+            // Unreadable: the hint shows again.
         }
         var version = Breadcrumb.versionCode(WatchUi.loadResource($.Rez.Strings.AppVersion) as String);
         Breadcrumb.onLaunch(version);
@@ -111,6 +113,7 @@ class NextSetApp extends Application.AppBase {
                 Reminder.schedule(Time.now().value());
             }
         } catch (error) {
+            // No reminder: the upload waits for the next launch.
         }
         AppBase.onStop(state);
     }
@@ -288,7 +291,6 @@ class NextSetApp extends Application.AppBase {
     }
 
     private function finishWorkoutStart(succeeded as Boolean) as Void {
-        var templateId = _startRoutineId;
         _startPending = false;
         _startRoutineId = null;
         if (succeeded) {
@@ -347,6 +349,7 @@ class NextSetApp extends Application.AppBase {
         try {
             Attention.vibrate([new Attention.VibeProfile(double ? 80 : 50, double ? 200 : 120)]);
         } catch (error) {
+            // The app works without this vibration.
         }
         if (double && _timerStarted) {
             _buzzRepeatAt = BuzzLogic.repeatAt(System.getTimer());
@@ -371,12 +374,14 @@ class NextSetApp extends Application.AppBase {
             try {
                 Attention.vibrate([new Attention.VibeProfile(100, 400)]);
             } catch (error) {
+                // The app works without this vibration.
             }
         }
         if (vibrate && controller().vibrationEnabled() && Attention has :vibrate) {
             try {
                 Attention.vibrate([new Attention.VibeProfile(100, 1000)]);
             } catch (error) {
+                // The app works without this vibration.
             }
         }
         // Second buzz of the superset cue: never in a tick that vibrates or writes storage.
@@ -389,6 +394,7 @@ class NextSetApp extends Application.AppBase {
                     try {
                         Attention.vibrate([new Attention.VibeProfile(80, 200)]);
                     } catch (error) {
+                        // The app works without this vibration.
                     }
                 }
             } else if (BuzzLogic.repeatStale(_buzzRepeatAt, nowMs)) {

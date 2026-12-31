@@ -31,7 +31,7 @@ scripts/watchdog.sh [--exact] [device] [steps]  # heavy steps below 75 % of the 
 - While iterating build only `fr965` (454 px) and `fenix7s` (240 px); build `fr255s` (MIP, no vector fonts) and `fenix6xpro` (CIQ 3.4) once before a merge.
 - The test runner may exit 1 after reporting all tests passed: read the PASS/FAIL summary.
 - Simulator or build results are not watch results: never log them in `docs/DEVICE_TESTS.md`.
-- GitHub lints every push with rafiki (`.github/workflows/lint.yml`, default rules, pinned version, no secrets). An exception is a comment in the code with its reason: `// rafiki: ignore[rule] reason`.
+- GitHub lints every push with rafiki (`.github/workflows/lint.yml`, rules in `rafiki.toml`, pinned version, no secrets). An exception is a comment in the code with its reason: `// rafiki: ignore[rule] reason`.
 - `monkeyc -l 3` (strict typecheck) does not build clean yet; the normal build is clean.
 - The simulator is shared by all sessions and projects on this Mac (`scripts/sim.sh`, a queue with two places). Never start, close or `pkill` a simulator outside of it. Scripts source it (`sim_acquire`, `sim_start`, `sim_run`, `sim_stop`, `sim_release`); `scripts/sim.sh <command>` takes both places. ColdStart, TimeFirst and TimeFirst Pilot use the same file: change it in all four at once. At most two `monkeyc` at once, each with its own output folder.
 - Release: build the store `.iq` (`monkeyc -e -r -f monkey.jungle -o bin/release-X.Y.Z/NextSet-X.Y.Z.iq -y "$KEY"`), afterwards `scripts/clean-bin.sh`. `monkey.demo.jungle` switches screens every 3 s for screenshots.

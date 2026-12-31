@@ -53,6 +53,7 @@ module Prefs {
             }
             return true;
         } catch (error) {
+            // Not stored: the caller gets false.
         }
         return false;
     }

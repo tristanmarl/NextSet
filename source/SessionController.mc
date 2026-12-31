@@ -320,6 +320,7 @@ class SessionController {
             }
             _store.writeKey("prefs.migrated", true);
         } catch (error) {
+            // Not marked as migrated: the next launch tries again.
         }
     }
 
@@ -1196,9 +1197,7 @@ class SessionController {
             var recording = SessionLogic.copyDictionary(frozen);
             var state = recording["fitState"];
             if (Model.sameString(state, "saving") || Model.sameString(state, "segment_saved")) {
-                if (Model.sameString(state, "segment_saved")) {
-                    recording["fitState"] = "saved";
-                } else if (_fitSavedInMemory) {
+                if (Model.sameString(state, "segment_saved") || _fitSavedInMemory) {
                     recording["fitState"] = "saved";
                 } else if (_recorder.hasSession()) {
                     Breadcrumb.enter(Breadcrumb.STEP_FIT_SAVE, 0, 0);

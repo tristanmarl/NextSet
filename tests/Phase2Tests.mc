@@ -364,7 +364,6 @@ module Phase2Tests {
         var unilateralSet = ((((unilateralStarted["setsBody"] as Dictionary)["sets"] as Array)[0] as Dictionary)
             ["completed"] as Dictionary);
         var invalidTimedUnilateral = phase2ApiWorkout("DayBx", timedStart, "Row", true, true, "bad");
-        var fullWorkout = (((invalidTimedUnilateral["data"] as Dictionary)["workout"] as Dictionary));
         return WorkoutTests.check(logger, timedSet["reps"] == 1 && timedSet["setTimer"] == 40 &&
                 Model.sameString(timedSet["weight"], "0kg"),
                 "timed set mapping uploads measured duration with planned reps and zero load") &&
@@ -555,7 +554,7 @@ module Phase2Tests {
                 LiftosaurLogic.cleanKey("lftsk abc") == null && LiftosaurLogic.cleanKey(null) == null,
                 "entered keys are trimmed and empty, oversized or spaced keys are rejected") &&
             WorkoutTests.check(logger, Model.sameString(LiftosaurLogic.maskKey("lftsk_abcdefghijklmnop1234"),
-                "lftsk_…1234") && !(LiftosaurLogic.maskKey("lftsk_abcdefghijklmnop1234").find("abcdef") != null),
+                "lftsk_…1234") && LiftosaurLogic.maskKey("lftsk_abcdefghijklmnop1234").find("abcdef") == null,
                 "the masked key shows only the prefix and last four characters") &&
             WorkoutTests.check(logger, saved && Model.sameString(loaded, "lftsk_abcdefghijklmnop1234") &&
                 store.loadApiKey() == null,

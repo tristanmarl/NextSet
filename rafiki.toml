@@ -1,0 +1,4 @@
+# Rules of the lint on GitHub (.github/workflows/lint.yml), the rest is rafiki's default.
+[lint]
+# Many values come from dictionaries and can be null: `x == true` is then false, a plain `x` would crash.
+disable = ["bool-comparison"]

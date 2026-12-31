@@ -491,10 +491,8 @@ class SettingsMenuDelegate extends WatchUi.Menu2InputDelegate {
             Navigator.feedback(problem == null ? "Testing…" : problem);
         } else if (Model.sameString(id, "webhook_invalid")) {
             Navigator.feedback("Enter a full https:// address without spaces in the phone settings.");
-        } else if (Model.sameString(id, "vibration")) {
-            if (getApp().controller().toggleVibration()) {
-                Navigator.settings();
-            }
+        } else if (Model.sameString(id, "vibration") && getApp().controller().toggleVibration()) {
+            Navigator.settings();
         }
     }
 

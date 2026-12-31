@@ -168,6 +168,7 @@ class StrengthRecorder {
             (_session as ActivityRecording.Session).addLap();
             _lastLapAt = Time.now().value();
         } catch (error) {
+            // The workout goes on, only this lap is missing in the activity.
         }
     }
 
@@ -190,6 +191,7 @@ class StrengthRecorder {
                     WatchUi.loadResource($.Rez.Strings.AppVersion) as String);
             }
         } catch (error) {
+            // The activity is saved without these fields.
         }
     }
 

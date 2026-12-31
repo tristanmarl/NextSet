@@ -26,7 +26,7 @@ module TextWrap {
         for (var i = 0; i <= count; i++) {
             var ch = i < count ? value.substring(i, i + 1) : " ";
             if (!Model.sameString(ch, " ")) {
-                word = word + ch;
+                word += ch;
                 continue;
             }
             if (word.length() == 0) {

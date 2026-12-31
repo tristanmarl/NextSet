@@ -35,7 +35,7 @@ module UploadLogic {
             for (var i = 0; i < 6; i++) {
                 var position = value % 26;
                 result = ALPHABET.substring(position, position + 1) + result;
-                value = value / 26;
+                value /= 26;
             }
             if (!used.hasKey(result)) {
                 break;

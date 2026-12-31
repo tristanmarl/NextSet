@@ -50,6 +50,7 @@ module Breadcrumb {
             Application.Storage.setValue(KEY,
                 [step, w, d, System.getSystemStats().freeMemory / 1024, startSeq] as Array<Number>);
         } catch (error) {
+            // Only a trace for bug reports: the step itself must run.
         }
     }
 
@@ -57,6 +58,7 @@ module Breadcrumb {
         try {
             Application.Storage.deleteValue(KEY);
         } catch (error) {
+            // Only a trace: the step is already done.
         }
     }
 
@@ -152,6 +154,7 @@ module Breadcrumb {
             Application.Storage.deleteValue(KEY);
             startSeq = (seq + 1) % 1000;
         } catch (error) {
+            // Only a trace: the app starts without it.
         }
         return moved;
     }
@@ -209,6 +212,7 @@ module Breadcrumb {
             var number = System.getDeviceSettings().partNumber;
             part = number == null ? "?" : number;
         } catch (error) {
+            // The summary shows "?" for what is missing.
         }
         return summaryText(version, part, format(last()), problem);
     }
@@ -233,6 +237,7 @@ module Breadcrumb {
         try {
             Application.Storage.deleteValue(KEY_LAST);
         } catch (error) {
+            // Only a trace: the old one stays.
         }
     }
 }

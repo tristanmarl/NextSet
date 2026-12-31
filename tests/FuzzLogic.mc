@@ -187,7 +187,7 @@ module Fuzz {
                 }
                 break;
             case 4: return null;
-            case 5: return !(value == true);
+            case 5: return value != true;
             case 6: return [value];
             case 7: return {"k" => value};
             case 8:

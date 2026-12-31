@@ -8,6 +8,7 @@ module Issue2Tests {
     // template, AMRAP, supersets, a variation exercise, per-set rests) must sync. The day replies
     // below are built from the shapes Liftosaur sends for it.
 
+    // rafiki: ignore[too-many-arguments] the fields of a set, as in Liftosaur's reply
     function issue2Set(id as String, reps as Number, minReps as Number?, weight as String,
                        rest as Number, amrap as Boolean, unilateral as Boolean,
                        warmup as Boolean) as Dictionary {
@@ -19,6 +20,7 @@ module Issue2Tests {
 
     // n identical sets of an exercise; opts: "min" (range low), "amrap" (last set), "uni", "warm"
     // (CIQ 3.4 allows at most 9 arguments per function).
+    // rafiki: ignore[too-many-arguments] the fields of an exercise, as in Liftosaur's reply
     function issue2Entry(key as String, name as String, equipment as String?, superset as String?,
                          count as Number, reps as Number, weight as String, rest as Number,
                          opts as Dictionary) as Dictionary {

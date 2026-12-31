@@ -281,6 +281,7 @@ module LiftosaurLogic {
             var value = Application.Storage.getValue("diag.hook");
             return value instanceof String ? Model.fit(value as String, 40) : null;
         } catch (error) {
+            // Unreadable: as if nothing was stored.
         }
         return null;
     }
@@ -298,6 +299,7 @@ module LiftosaurLogic {
                 Application.Storage.deleteValue(key);
             }
         } catch (error) {
+            // The sync or upload goes on without this note.
         }
     }
 
@@ -306,6 +308,7 @@ module LiftosaurLogic {
             var value = Application.Storage.getValue("sync.at");
             return value instanceof Number ? value as Number : null;
         } catch (error) {
+            // Unreadable: as if nothing was stored.
         }
         return null;
     }
@@ -315,6 +318,7 @@ module LiftosaurLogic {
             var value = Application.Storage.getValue("diag.upload");
             return value instanceof String ? Model.fit(value as String, 120) : null;
         } catch (error) {
+            // Unreadable: as if nothing was stored.
         }
         return null;
     }
@@ -324,6 +328,7 @@ module LiftosaurLogic {
             var value = Application.Storage.getValue("diag.sync");
             return value instanceof String ? Model.fit(value as String, 80) : null;
         } catch (error) {
+            // Unreadable: as if nothing was stored.
         }
         return null;
     }

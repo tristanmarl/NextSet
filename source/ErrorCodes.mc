@@ -233,8 +233,6 @@ module Err {
                 return "Upload pending · MENU retry";
             case ROUTINE_SYNC_REQUEST_FAILED:
                 return message(code);
-            case ROUTINE_SYNC_INVALID_RESPONSE:
-                return message(code);
             case ROUTINE_SYNC_SAVE_FAILED:
                 return message(code);
             case ROUTINE_SYNC_RESPONSE_TOO_LARGE:

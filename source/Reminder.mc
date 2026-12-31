@@ -39,6 +39,7 @@ module Reminder {
             Application.Storage.setValue(KEY, now + WINDOW_SEC);
             Background.registerForTemporalEvent(new Time.Moment(now + FIRST_SEC));
         } catch (error) {
+            // No reminder: the upload waits for the next launch.
         }
     }
 
@@ -47,12 +48,14 @@ module Reminder {
         try {
             Background.deleteTemporalEvent();
         } catch (error) {
+            // Nothing to cancel, or it fires once and finds no upload window.
         }
         try {
             if (Application.Storage.getValue(KEY) != null) {
                 Application.Storage.deleteValue(KEY);
             }
         } catch (error) {
+            // A leftover key is replaced by the next schedule().
         }
     }
 
@@ -80,6 +83,7 @@ module Reminder {
                 }
             }
         } catch (error) {
+            // Cannot be told: false, as above.
         }
         return false;
     }
@@ -95,6 +99,7 @@ class ReminderService extends System.ServiceDelegate {
         try {
             Reminder.onEvent(Time.now().value());
         } catch (error) {
+            // No dialog this time; exit() below must always run.
         }
         Background.exit(null);
     }

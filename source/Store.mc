@@ -195,11 +195,10 @@ class Store {
                 }
             }
         }
-        if (payload["nextWeek"] != null || payload["nextDay"] != null) {
-            if (!Model.inRange(payload["nextWeek"], 1, 1000, false) ||
-                !Model.inRange(payload["nextDay"], 1, 1000, false)) {
-                return false;
-            }
+        if ((payload["nextWeek"] != null || payload["nextDay"] != null) &&
+            (!Model.inRange(payload["nextWeek"], 1, 1000, false) ||
+                !Model.inRange(payload["nextDay"], 1, 1000, false))) {
+            return false;
         }
         if (!Model.inRange(payload["skipCount"], 0, Model.MAX_PROGRAM_DAYS, true) ||
             !Model.validText(payload["skipNote"], 80, true)) {
@@ -873,6 +872,7 @@ class Store {
             try {
                 Application.Storage.deleteValue(domain + "." + generations[i]);
             } catch (error) {
+                // A leftover key is harmless.
             }
         }
     }
@@ -948,6 +948,7 @@ class Store {
         try {
             writeKey("hook.due", [since, attempts]);
         } catch (error) {
+            // The webhook is optional, the upload itself is done.
         }
     }
 
@@ -955,6 +956,7 @@ class Store {
         try {
             removeKey("hook.due");
         } catch (error) {
+            // The webhook is optional, the upload itself is done.
         }
     }
 
@@ -968,6 +970,7 @@ class Store {
         try {
             writeKey("ckpt", [sessionId, at]);
         } catch (error) {
+            // Recovery then uses the session's own checkpoint.
         }
     }
 

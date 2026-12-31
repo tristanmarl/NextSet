@@ -391,19 +391,18 @@ class LiftosaurSync {
             headers as Dictionary, Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON,
             purpose, uploadId)) {
             return true;
-        } else {
-            var upload = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_HISTORY) ||
-                Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
-                Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS) ||
-                Model.sameString(purpose, Liftosaur.REQ_UPLOAD_FINISH);
-            _failLabel = null;
-            if (!upload && !Model.sameString(purpose, Liftosaur.REQ_KEY_TEST)) {
-                LiftosaurLogic.saveSyncProblem("Request not sent");
-            }
-            _host.setErrorCode(upload ? Err.WORKOUT_UPLOAD_FAILED : Err.ROUTINE_SYNC_REQUEST_FAILED);
-            WatchUi.requestUpdate();
-            return false;
         }
+        var upload = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_HISTORY) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_FINISH);
+        _failLabel = null;
+        if (!upload && !Model.sameString(purpose, Liftosaur.REQ_KEY_TEST)) {
+            LiftosaurLogic.saveSyncProblem("Request not sent");
+        }
+        _host.setErrorCode(upload ? Err.WORKOUT_UPLOAD_FAILED : Err.ROUTINE_SYNC_REQUEST_FAILED);
+        WatchUi.requestUpdate();
+        return false;
     }
 
     // Opens the one request and sends it; false when makeWebRequest threw (nothing is in flight
@@ -604,6 +603,7 @@ class LiftosaurSync {
             // Frees Garmin's request queue.
             Communications.cancelAllRequests();
         } catch (error) {
+            // The request number is already raised, a late reply is ignored.
         }
     }
 
@@ -1823,11 +1823,10 @@ class LiftosaurSync {
                                   uploadId as String?, job as Dictionary?,
                                   goOn as Boolean) as Void {
         var code = errorCodeFrom(data);
-        if (code != null && Model.sameString(code, Liftosaur.ERR_ALREADY_ACTIVE)) {
-            if (uploadId != null && job != null) {
-                markUploadBlocked(uploadId as String, job as Dictionary, code as String);
-                return;
-            }
+        if (code != null && Model.sameString(code, Liftosaur.ERR_ALREADY_ACTIVE) &&
+            uploadId != null && job != null) {
+            markUploadBlocked(uploadId as String, job as Dictionary, code as String);
+            return;
         }
         var transport = LiftosaurLogic.transportError(responseCode);
         if (uploadId != null && job != null) {
