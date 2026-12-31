@@ -1,6 +1,6 @@
 # Plan: live workout between watch and phone
 
-Status: design for release 0.8.0, written 2026-12-30. Nothing in it is built. Each gate in [Release gates](#release-gates)
+Status: design for release 0.9.0, written 2026-12-30. Nothing in it is built. Each gate in [Release gates](#release-gates)
 needs an OK before the next one starts.
 
 Sources: NextSet's code, Liftosaur's server and API docs at commit `c33d2ed`, the Connect IQ 9.2.0 SDK
@@ -394,7 +394,7 @@ phone does.
   workout in Liftosaur is not created twice.
 - **Summary:** the check mark as today.
 - **Phone setting "Live workout":** Off, Send sets, Send and receive. Read at START only, like Save Garmin
-  activity. Off in 0.8.0.
+  activity. Off in 0.9.0.
 - **Diagnostics:** "Live: open, 14 sets sent" or "Live: off, HTTP 400 missing_set_input".
 - **README:** Liftosaur shows its own rest timer for each set. If both alert, turn off its rest timer notification.
   Finishing on the phone can also save the workout to Apple Health; with Garmin Connect writing there too, it
@@ -504,9 +504,10 @@ and phone.
 
 ## Release gates
 
-The live workout goes into the store with 0.8.0 (decided 2026-12-30), together with the upload reminder, the round
-weight steps, the fix for days with 60 sets and the check for the same day twice. Until then every gate runs in
-the beta app.
+The live workout goes into the store with 0.9.0 (decided 2026-12-31). The finished fixes, among them the upload
+reminder, the round weight steps, the fix for days with 60 sets and the check for the same day twice, go out
+before it as 0.8.0. Every step gets its own branch and is merged before the next starts; until the release every
+gate runs in the beta app.
 
 | Gate | Work | Done when |
 | --- | --- | --- |
@@ -516,10 +517,10 @@ the beta app.
 | **3 Take over, dry run** | Step 2 in the beta app: the merge runs but only notes in Diagnostics what it would change | Its notes match what was done on the phone in five workouts |
 | **4 Take over** | Step 2 for real, beta app | As gate 2 |
 | **5 Exercises** | Step 3, beta app | As gate 2 |
-| **6 Release 0.8.0** | All of it in the store, setting off by default | The usual release checks; with the setting off, check 7 is green on all three test watches |
+| **6 Release 0.9.0** | All of it in the store, setting off by default | The usual release checks; with the setting off, check 7 is green on all three test watches |
 | **7 Send by default** | A later version | Four weeks without a related report or crash |
 
-If a gate fails or takes too long, 0.8.0 can still go out with the steps that passed. The setting then offers
+If a gate fails or takes too long, 0.9.0 can still go out with the steps that passed. The setting then offers
 fewer choices, and nothing has to be taken out.
 
 Going back is always possible: the setting returns the app to today's behaviour, also for users with a
@@ -535,7 +536,7 @@ The design assumes the first answer. All of them can change without a rewrite.
 | Workout finished on the phone while the watch still runs | **Decided 2026-12-31:** the finish screen opens with Save selected | The watch goes on until Save, and so does the Garmin activity |
 | A set ticked on the phone | **Decided 2026-12-31:** no rest starts on the watch | Rest starts when the tick arrives |
 | Typed on the phone, not changed on the watch, START pressed on the watch | **Decided 2026-12-31:** the typed value counts, even when the watch still showed the plan | The value on the watch counts |
-| The setting in 0.8.0 | **Decided 2026-12-30:** off | Send sets |
+| The setting in 0.9.0 | **Decided 2026-12-30:** off | Send sets |
 
 ## Worth asking Liftosaur for
 

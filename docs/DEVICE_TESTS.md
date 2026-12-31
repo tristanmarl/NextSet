@@ -48,6 +48,22 @@ A Forerunner 965 (firmware 29.05, NextSet 0.3.4) rebooted during a workout, 89 t
 
 If it happens again at the end of a rest, report it to Garmin with `/GARMIN/DEBUG/err_log.bak` and `/GARMIN/DEBUG/dump/RAM.zip`.
 
+## Measurements (Forerunner 965, 2026-12-31)
+
+Firmware 29.52, release build of the code after 0.7.0 (`6d5a820`), `scripts/watch-probe.sh`: every step three times with the largest data, a day of 10 exercises with 4 sets and 2 warmups each, 32 cached exercises, up to three uploads waiting. All 40 steps did their work, none stopped the app. Medians:
+
+| Step | ms |
+| --- | ---: |
+| Launch: nothing pending / three uploads waiting | 386 / 622 |
+| Launch during a full workout / with three uploads waiting | 1077 / 1241 |
+| START, its four steps together | 1124 |
+| Log the first / the last set, until it is saved | 368 / 472 |
+| Save the workout, the longest of six steps | 453 |
+| Sync one day: check, convert, save | 203 + 343 + 189 |
+| Upload, the longest step (map the start reply) | 691 |
+
+Lowest free memory after a step: 377 of 763 KB. Not measured: the transfer over the phone and what the firmware needs to parse a reply, the memory peak inside a step, the battery, FIT recording (off in the probe).
+
 ## Measurements (simulator, 0.7.0)
 
 Largest day: 10 exercises with 4 sets each, 2 warmups on 3 of them (memory) or on all of them (watchdog). Same memory numbers on fr255s and fenix6xpro.
