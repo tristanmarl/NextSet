@@ -531,11 +531,11 @@ The design assumes the first answer. All of them can change without a rewrite.
 
 | Question | Assumed | Alternative |
 | --- | --- | --- |
-| A set logged on the watch is un-ticked on the phone | It opens again when [the signs fit](#un-ticked-or-lost) (fixing a mistake on the phone is a normal case) | It always stays logged; mistakes can only be undone on the watch |
-| Workout finished on the phone while the watch still runs | The finish screen opens with Save selected | The watch goes on until Save, and so does the Garmin activity |
-| A set ticked on the phone | No rest starts on the watch | Rest starts when the tick arrives |
-| Typed on the phone, not changed on the watch, START pressed on the watch | The typed value counts, even when the watch still showed the plan | The value on the watch counts |
-| The setting in 0.8.0 | Off | Send sets |
+| A set logged on the watch is un-ticked on the phone | **Decided 2026-12-31:** it opens again when [the signs fit](#un-ticked-or-lost) (fixing a mistake on the phone is a normal case) | It always stays logged; mistakes can only be undone on the watch |
+| Workout finished on the phone while the watch still runs | **Decided 2026-12-31:** the finish screen opens with Save selected | The watch goes on until Save, and so does the Garmin activity |
+| A set ticked on the phone | **Decided 2026-12-31:** no rest starts on the watch | Rest starts when the tick arrives |
+| Typed on the phone, not changed on the watch, START pressed on the watch | **Decided 2026-12-31:** the typed value counts, even when the watch still showed the plan | The value on the watch counts |
+| The setting in 0.8.0 | **Decided 2026-12-30:** off | Send sets |
 
 ## Worth asking Liftosaur for
 
