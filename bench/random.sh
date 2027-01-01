@@ -83,7 +83,8 @@ shrink() {
             candidate="${without:+$without,}$part"
             again "$1" "$candidate"
             tries=$((tries + 1))
-            if echo "$result" | checks | grep -qw -- "$2"; then
+            # A run with nothing left to judge fails too, but it does not show the bug.
+            if echo "$result" | grep -v "nothing to check" | checks | grep -qw -- "$2"; then
                 keep "$result" "random-$1" "seed-$1.shortest"
                 without="$candidate"
                 left=(${left[@]+"${left[@]:0:$at}"} ${left[@]+"${left[@]:$((at + size))}"})
