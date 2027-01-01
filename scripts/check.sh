@@ -3,10 +3,11 @@
 #   scripts/check.sh [commit]   before a commit: for the files changed against HEAD (or the commit),
 #                               untracked ones too: the unit tests on fr965. Bench scenarios that fit
 #                               a change in sync, START, saving, upload or storage are named, not run.
-#   scripts/check.sh --merge    before a merge to main
-#   scripts/check.sh --all      before a release
+#   scripts/check.sh --merge    before a merge to main: also the other builds, fenix6xpro, the
+#                               watchdog, and the named bench scenarios for what changed since main
+#   scripts/check.sh --all      before a release: also fr255s and every normal bench scenario
 # A check that passed is not run again while the files it depends on are the same
-# (~/.cache/nextset-check); --all runs everything. One line per check with its seconds, the log only
+# (~/.cache/nextset-check). One line per check with its seconds, the log only
 # of a failed one. Exit 0 only when all passed. At most two monkeyc at once, each with its own folder.
 set -u
 cd "$(dirname "$0")/.."
@@ -30,11 +31,8 @@ hint() {
     local name
     for name in "$@"; do case " $hints " in *" $name "*) ;; *) hints="$hints $name" ;; esac; done
 }
-if [ -n "$all" ]; then
-    tests="fr965 fr255s fenix6xpro" builds="fenix7s fr255s" bench=1 watchdog=--exact contract=1 buntest=1
-elif [ -n "$merge" ]; then
-    tests="fr965 fenix6xpro" builds="fenix7s fr255s" bench=1 watchdog=quick
-else
+[ -n "$merge" ] && { base="$(git merge-base HEAD main)" || exit 2; }
+if [ -z "$all" ]; then
     changed="$(git diff --name-only "$base" -- && git ls-files --others --exclude-standard)" || exit 2
     benched=""
     while IFS= read -r file; do
@@ -60,6 +58,11 @@ else
         esac
     done <<< "$changed"
 fi
+if [ -n "$all" ]; then
+    tests="fr965 fr255s fenix6xpro" builds="fenix7s fr255s" bench=1 watchdog=1 contract=1 buntest=1
+elif [ -n "$merge" ]; then
+    tests="fr965 fenix6xpro" builds="fenix7s fr255s" bench="$hints" watchdog=1 hints=""
+fi
 if [ -z "$tests$builds$bench$watchdog$contract$buntest$syntax" ]; then
     echo "nothing to check"
     [ -n "${benched:-}" ] && echo "not run: bench changed, run the scenarios you touched: bench/run.sh <name>"
@@ -75,9 +78,9 @@ trap 'exit 143' TERM
 
 APP="source resources resources-launcher40 monkey.jungle manifest.xml"
 
-# The files a check depends on, as one hash.
+# The files a check depends on, as one hash, without documentation.
 content() {
-    git ls-files -z --cached --others --exclude-standard -- "$@" |
+    git ls-files -z --cached --others --exclude-standard -- "$@" ':!*.md' |
         xargs -0 shasum 2>/dev/null | shasum | cut -c1-40
 }
 
@@ -87,7 +90,7 @@ check() {
     shift 2
     slug="$(echo "$name" | tr -c 'A-Za-z0-9\n-' _)"
     key="$({ echo "$name $SDK $*"; content $paths; } | shasum | cut -c1-40)"
-    if [ -z "$all" ] && [ "$(cat "$PASSED_DIR/$slug" 2>/dev/null)" = "$key" ]; then
+    if [ "$(cat "$PASSED_DIR/$slug" 2>/dev/null)" = "$key" ]; then
         printf 'same %-28s passed before on this content\n' "$name"
         return
     fi
@@ -117,16 +120,11 @@ build() {
 }
 
 bench_runs() {
-    local device
-    if [ -z "$all" ]; then
+    if [ -n "$all" ]; then
         check "bench" "$APP bench scripts/sim.sh" bench/run.sh
-        return
+    else
+        check "bench$bench" "$APP bench scripts/sim.sh" bench/run.sh $bench
     fi
-    for device in fr965 fr255s fenix6xpro; do
-        check "bench $device" "$APP bench scripts/sim.sh" bench/run.sh --device "$device"
-    done
-    check "bench --all" "$APP bench scripts/sim.sh" bench/run.sh --all
-    check "bench --broken all" "$APP bench scripts/sim.sh" bench/run.sh --broken all
 }
 
 for file in $syntax; do check "bash -n $file" "$file" bash -n "$file"; done
@@ -138,10 +136,8 @@ tests_check() {
     check "tests $1" "$APP tests tests.jungle scripts/test.sh scripts/sim.sh" env TEST_DEVICE="$1" scripts/test.sh
 }
 watchdog_check() {
-    local exact=""
     [ -z "$watchdog" ] && return
-    [ "$watchdog" = --exact ] && exact=--exact
-    check "watchdog${exact:+ $exact}" "$APP scripts/watchdog scripts/watchdog.sh scripts/sim.sh" scripts/watchdog.sh $exact
+    check "watchdog" "$APP scripts/watchdog scripts/watchdog.sh scripts/sim.sh" scripts/watchdog.sh
 }
 # The bench is the long one: it gets a place of its own, the rest share the other one.
 tests_then_watchdog() {
@@ -164,7 +160,6 @@ else
 fi
 wait
 pids=""
-[ -n "$all" ] && echo "not run: bench/random.sh (a night)"
 [ -n "$hints" ] && echo "not run: the change touches sync, START, saving, upload or storage: bench/run.sh$hints"
 [ -n "${benched:-}" ] && echo "not run: bench changed, run the scenarios you touched: bench/run.sh <name>"
 

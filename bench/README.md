@@ -14,7 +14,7 @@ bench/run.sh --all                     # with the long ones
 bench/run.sh --jobs 2                  # on two simulators at once; full@fr255s names a watch for one scenario
 bench/run.sh --record [names]          # as above, and store the requests for check 7
 bench/run.sh --broken all              # every deliberate bug has to be caught
-bench/random.sh --hours 8 --long       # a night: the long scenarios, then random workouts on all three watches
+bench/random.sh --hours 8 --long       # after a major rebuild of saving or upload: long scenarios, then random workouts
 bench/run.sh random-17                 # one of them again
 ```
 

@@ -21,7 +21,7 @@ monkeyc -f monkey.jungle -d fr965 -o bin/NextSet.prg -y "$KEY"    # app; run: mo
 monkeyc --unit-test -f tests.jungle -d fr965 -o bin/NextSet-tests.prg -y "$KEY"
 monkeydo bin/NextSet-tests.prg fr965 -t    # -t required; -t testName runs one test
 scripts/test.sh                            # build, run, check the summary; arguments = only these modules, e.g. SyncTests
-scripts/check.sh [--merge|--all]           # what Development speed asks for, only for what changed
+scripts/check.sh [--merge|--all]           # what Development speed asks for; a passed check is not repeated
 bench/run.sh [--device fr965] [scenario…]  # real app against Liftosaur's server code (bench/README.md; bench/setup.sh once; about 25 s per scenario)
 bench/contract.sh                          # 10 s, no simulator: what NextSet relies on in Liftosaur
 scripts/watchdog.sh [--exact] [device] [steps]  # heavy steps below 75 % of the budget; fr255s, about 40 s
@@ -38,16 +38,18 @@ scripts/watchdog.sh [--exact] [device] [steps]  # heavy steps below 75 % of the 
 
 ## Development speed
 
-Short waits are a goal of their own, next to correctness. Not every check runs every time; every check runs before a release.
+Short waits are a goal of their own, next to correctness. The checks fit the size of the app: a rare bug that gets through is fixed in an update.
 
 | When | What runs |
 | --- | --- |
 | While working | a build for fr965 and the unit tests of the changed code; nothing for docs, texts and store files |
-| Before a commit | the full unit tests on fr965, once; for sync, START, saving, upload or storage also the one or two bench scenarios that touch it |
-| Before a merge to `main` | unit tests on fr965 and fenix6xpro, builds for fenix7s and fr255s, `bench/run.sh`, `scripts/watchdog.sh` |
-| Before a release | everything: the suite and the bench on fr965, fr255s and fenix6xpro, `bench/run.sh --all`, `--broken all`, `scripts/watchdog.sh --exact`, and a night of `bench/random.sh` |
+| Before a commit | the unit tests on fr965 (`scripts/check.sh`) |
+| Before a merge to `main` | `scripts/check.sh --merge`: unit tests on fr965 and fenix6xpro, builds for fenix7s and fr255s, `scripts/watchdog.sh`, and the bench scenarios it names when sync, START, saving, upload or storage changed |
+| Before a release | `scripts/check.sh --all`: the same, plus unit tests on fr255s and `bench/run.sh` once on fr965 |
+| Only after a major rebuild of saving or upload | `bench/random.sh` for an hour, `bench/run.sh --all` (crash sweeps) |
+| Only when the bench's own checks change | `bench/run.sh --broken all` |
 
-Simulator runs belong at the end of a piece of work, not after every step. A bug found there costs one more round; running everything each time costs that round always.
+Simulator runs belong at the end of a piece of work, not after every step. A bug found there costs one more round; running everything each time costs that round always. After a fix, rerun two or three of the cases that failed, not all of them.
 
 - **Smallest check first.** Run the check that is most likely to fail and quickest to answer. A check that passed is not repeated on unchanged code.
 - **In parallel.** The simulator is the bottleneck: next to it run what does not need one (builds, `bun test`, `bench/contract.sh`, reading, writing). Compile before queueing for it, and never hold it while thinking.

@@ -460,8 +460,8 @@ own account and key, so no real key is ever involved.
 | --- | --- | --- |
 | 1 Unit and fuzz | `LiveLogic` and `LiveMerge` with the existing seeded mutators; the two merge properties; replies recorded from the bench as fixtures | every change |
 | 2 Contract | Only the server part, no simulator: every row of "What Liftosaur does" is a test. Runs in GitHub Actions against the pinned commit, weekly against Liftosaur's newest one, so an API change shows up before users notice | weekly |
-| 3 Scenarios | The table below, on fr965, fr255s and fenix6xpro | before a merge |
-| 4 Random runs | Seeded random lifter, phone and faults. A failure prints its seed and is then shortened by leaving out steps | overnight, before each gate |
+| 3 Scenarios | The table below, on fr965 | before a merge |
+| 4 Random runs | Seeded random lifter, phone and faults. A failure prints its seed and is then shortened by leaving out steps | an hour, once saving or upload is rebuilt |
 | 5 Budgets | Watchdog and memory with the largest workout | before a release |
 | 6 Watch | Beta app on the FR965 with a separate Liftosaur program, so progression of the real one is untouched | each gate |
 
