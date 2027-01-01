@@ -127,6 +127,8 @@ class LiftosaurSync {
     // Tests only: what showPhoneEnded was asked to show, and whether another screen is open.
     private var _fakeEnded as Array = [] as Array;
     private var _fakeScreenTaken as Boolean = false;
+    private var _fakeOverview as Boolean = false;
+    private var _fakeNotes as Array = [] as Array;
 
     public function initialize(store as Store, host as SessionController) {
         _store = store;
@@ -248,6 +250,42 @@ class LiftosaurSync {
 
     public function fakeScreen(taken as Boolean) as Void {
         _fakeScreenTaken = taken;
+    }
+
+    // Whether a change of the phone may be shown now: the Overview or the set screen, without a
+    // rest the Overview only (else a set is being done).
+    public function lookScreen(resting as Boolean) as Boolean {
+        if (_fake) {
+            return !_fakeScreenTaken && (resting || _fakeOverview);
+        }
+        var top = WatchUi.getCurrentView()[0];
+        return top instanceof OverviewView || (resting && top instanceof ExerciseView);
+    }
+
+    // Whether the top screen is one a change may be applied under.
+    public function applyScreen() as Boolean {
+        if (_fake) {
+            return !_fakeScreenTaken;
+        }
+        var top = WatchUi.getCurrentView()[0];
+        return top instanceof OverviewView || top instanceof ExerciseView;
+    }
+
+    // The bottom row of the workout screens for a few seconds; ids: only over these exercises.
+    public function notePhone(text as String, ids as Array?) as Void {
+        if (_fake) {
+            _fakeNotes.add(text);
+            return;
+        }
+        getApp().phoneNote(text, ids);
+    }
+
+    public function fakeNotes() as Array {
+        return _fakeNotes;
+    }
+
+    public function fakeOverview(shown as Boolean) as Void {
+        _fakeOverview = shown;
     }
 
     public function fakeEnded() as Array {

@@ -1,0 +1,12 @@
+{
+    "about": "The merge keeps the watch's values over a correction made on the phone and sends them again. Check 1 must fail.",
+    "scenario": "sync-correct",
+    "check": "1",
+    "patches": [
+        {
+            "file": "LiveMerge.mc",
+            "old": "                return :apply;\n",
+            "new": "                return Liftosaur.LIVE_UNKNOWN;\n"
+        }
+    ]
+}

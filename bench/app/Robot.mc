@@ -79,9 +79,14 @@ module Bench {
     var trying = null;
     // Lowest free memory of the run: [KB, where].
     var low = null;
+    // Replies the app has seen, for ["until", "reply"].
+    var replies as Number = 0;
 
     // One of the points a crash can be asked for: "stored", "asked", "answered".
     function point(what) as Void {
+        if ("answered".equals(what)) {
+            replies++;
+        }
         if (crash == null || !what.equals(crash[0])) {
             return;
         }
@@ -245,6 +250,14 @@ class BenchRobot {
     private var _queued as Number = 0;
     private var _queuedAt as Number = -1000;
     private var _correction = null;
+    // Setting "liveSync" 2: the session as last looked at, to see what a phone change did to it.
+    private var _receive as Boolean = false;
+    private var _seen = null;
+    private var _print = null;
+    private var _keyAt as Number = 0;
+    private var _repliesAt as Number = 0;
+    // "agrees": when it last made the app look at Liftosaur.
+    private var _lookedAt as Number = 0;
 
     // How far the script and the workout are.
     function progress() as String {
@@ -285,6 +298,8 @@ class BenchRobot {
             }
             next.callback.invoke();
             Bench.sample("timer");
+            // Right after the app's step, so that a crash "merged" falls between what it writes.
+            look(true);
             return;
         }
         step(now);
@@ -345,6 +360,7 @@ class BenchRobot {
             }
         }
         _script = null;
+        _receive = prefs["liveSync"] == 2;
         Prefs.useTestStore(prefs);
         _launched = true;
         // Home and Finishing both come with a delegate.
@@ -375,6 +391,7 @@ class BenchRobot {
             dump();
             return;
         }
+        look(true);
         if (_index >= _steps.size()) {
             var last = _steps.size() > 0 ? _steps[_steps.size() - 1][0] : "";
             _end = "@done";
@@ -395,6 +412,8 @@ class BenchRobot {
             _phaseAt = now;
             _correction = null;
             _queuedAt = -1000;
+            _repliesAt = Bench.replies;
+            _lookedAt = now;
             Bench.line("@step", {"i" => _index, "step" => item, "t" => now});
             return;
         }
@@ -410,6 +429,7 @@ class BenchRobot {
         } else if (name.equals("until")) {
             untilStep(item, now);
         } else if (name.equals("log")) {
+            _leaveQuestion = false;
             _maybe = false;
             logStep(item[1], current, now);
         } else if (name.equals("lifter") || name.equals("maybe")) {
@@ -425,7 +445,7 @@ class BenchRobot {
                 advance();
             }
         } else if (name.equals("do")) {
-            doStep(item, now);
+            doStep(item, current, now);
         } else if (name.equals("die")) {
             leave();
             // Uncaught: the app ends like after a crash, without onStop.
@@ -512,6 +532,15 @@ class BenchRobot {
 
     // hold: keep what the app prints during the press until Bench.release().
     private function press(key, current, now as Number, hold as Boolean) as Boolean {
+        look(true);
+        var done = pressKey(key, current, now, hold);
+        // What the key changed is the lifter's.
+        _keyAt = now;
+        look(false);
+        return done;
+    }
+
+    private function pressKey(key, current, now as Number, hold as Boolean) as Boolean {
         var view = current[0];
         var delegate = current.size() > 1 ? current[1] : null;
         if (delegate == null) {
@@ -581,12 +610,72 @@ class BenchRobot {
         }
         Bench.line("@press", {"key" => "item " + item[1], "view" => "Menu", "t" => now});
         _pressAt = now;
+        _keyAt = now;
         advance();
         current[1].onSelect(view.getItem(index));
+        look(false);
+    }
+
+    // ["until", "set", exercise, slot, {done, phone, reps, weight}, limit]: a done set's values, an
+    // open set's draft. ["until", "exercise", exercise, name, limit], ["until", "sets" or
+    // "warmups", exercise, count, limit], ["until", "reply", limit].
+    private function watchShows(item) as Boolean {
+        var what = item[1];
+        if (what.equals("reply")) {
+            return Bench.replies > _repliesAt;
+        }
+        var session = getApp().controller().session();
+        if (session == null || item[2] >= session["exercises"].size()) {
+            return false;
+        }
+        var exercise = session["exercises"][item[2]];
+        if (what.equals("exercise")) {
+            return item[3].equals(exercise["name"]);
+        }
+        if (!what.equals("set")) {
+            var list = exercise[what.equals("sets") ? "slots" : "warmupSlots"];
+            return (list == null ? 0 : list.size()) == item[3];
+        }
+        var slot = Model.slotAt(exercise, item[3]);
+        if (slot == null) {
+            return false;
+        }
+        var done = slot["completed"];
+        var values = done == null ? slot["draft"] : done;
+        var want = item[4];
+        var keys = want.keys();
+        for (var i = 0; i < keys.size(); i++) {
+            var key = keys[i];
+            var met = false;
+            if (key.equals("done")) {
+                met = (done != null) == want[key];
+            } else if (key.equals("phone")) {
+                met = (done != null && done["phone"] == true) == want[key];
+            } else if (key.equals("weight")) {
+                var shown = weight(exercise, values["load100"]);
+                met = shown != null && want[key].equals(shown);
+            } else {
+                met = values[key] == want[key];
+            }
+            if (!met) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private function untilStep(item, now as Number) as Void {
         var what = item[1];
+        if (what.equals("set") || what.equals("exercise") || what.equals("sets") ||
+            what.equals("warmups") || what.equals("reply")) {
+            var at = what.equals("set") ? 5 : (what.equals("reply") ? 2 : 4);
+            if (watchShows(item)) {
+                advance();
+            } else if (now - _since > (item.size() > at ? item[at] : 45000)) {
+                fail("timeout: until " + item.toString());
+            }
+            return;
+        }
         // "idle" has no value: what follows is the time limit.
         var idle = what.equals("idle");
         var value = !idle && item.size() > 2 ? item[2] : null;
@@ -620,6 +709,100 @@ class BenchRobot {
         }
     }
 
+    // What only a phone change or the lifter's own keys alter: names, sets, targets, values. Per
+    // exercise and per set a text, and the sets' ids apart (a merge that only stamps them changes
+    // nothing the lifter sees).
+    private function fingerprint(session) as Array {
+        var texts = {};
+        var sids = {};
+        var exercises = session["exercises"];
+        for (var e = 0; e < exercises.size(); e++) {
+            var exercise = exercises[e];
+            var entry = exercise["entryId"];
+            texts[entry] = [exercise["name"], exercise["loadType"], exercise["loadUnit"], e].toString();
+            var targets = exercise["planTargets"];
+            var warmups = exercise["warmupSlots"];
+            var warmupCount = warmups == null ? 0 : warmups.size();
+            for (var i = 0; i < warmupCount + exercise["slots"].size(); i++) {
+                var number = i < warmupCount ? Model.WARMUP_BASE + i : i - warmupCount;
+                var slot = Model.slotAt(exercise, number);
+                var target = number < Model.WARMUP_BASE && targets != null && number < targets.size()
+                    ? targets[number] : null;
+                var key = entry + "|" + number.toString();
+                texts[key] = [values(target), values(slot["draft"]), values(slot["completed"])].toString();
+                if (slot["sid"] != null) {
+                    sids[key] = slot["sid"];
+                }
+            }
+        }
+        return [session["id"], texts, sids];
+    }
+
+    private function values(set) {
+        return set == null ? null : [set["load100"], set["reps"], set["durationSec"], set["rpe10"], set["phone"]];
+    }
+
+    private function same(left as Dictionary, right as Dictionary) as Boolean {
+        if (left.size() != right.size()) {
+            return false;
+        }
+        var keys = left.keys();
+        for (var i = 0; i < keys.size(); i++) {
+            if (!right.hasKey(keys[i]) || !left[keys[i]].equals(right[keys[i]])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // report: a change since the last look was not made by a key, so the phone's ("@phonechange").
+    private function look(report as Boolean) as Void {
+        if (!_receive || !_launched) {
+            return;
+        }
+        var session = getApp().controller().session();
+        if (session == null) {
+            _seen = null;
+            _print = null;
+            return;
+        }
+        // The app replaces the session when it changes it. Now and then the content anyway.
+        if (report && session == _seen && _ticks % 20 != 0) {
+            return;
+        }
+        _seen = session;
+        var before = _print;
+        _print = fingerprint(session);
+        var sids = _print[2];
+        var stored = before == null || !before[0].equals(_print[0]) ? null : before;
+        if (stored == null || !same(stored[2], sids)) {
+            // A history record keeps no ids: kept for the dump.
+            if (sids.size() > 0) {
+                Application.Storage.setValue("bench.sids." + session["id"], sids);
+            }
+        }
+        if (!report || stored == null) {
+            return;
+        }
+        var keys = sids.keys();
+        for (var i = 0; i < keys.size(); i++) {
+            if (!stored[2].hasKey(keys[i])) {
+                var at = keys[i].find("|");
+                Bench.line("@sid", {"session" => session["id"], "entry" => keys[i].substring(0, at),
+                    "slot" => keys[i].substring(at + 1, keys[i].length()).toNumber(),
+                    "warmup" => keys[i].substring(at + 1, keys[i].length()).toNumber() >= Model.WARMUP_BASE,
+                    "sid" => sids[keys[i]]});
+            }
+        }
+        if (!same(stored[1], _print[1])) {
+            var now = System.getTimer();
+            var current = WatchUi.getCurrentView() as Array;
+            Bench.line("@phonechange", {"session" => session["id"], "view" => viewName(current[0]),
+                "sinceKey" => now - _keyAt, "timed" => session["timedRun"] != null, "t" => now});
+            Bench.point("merged");
+        }
+    }
+
     // --- The lifter: finds its way from any screen, one press per tick. ---
 
     private function lifterStep(item, current, now as Number) as Void {
@@ -641,6 +824,8 @@ class BenchRobot {
             return;
         }
         if (what.equals("log")) {
+            // "ask": the question the last set raises stays open.
+            _leaveQuestion = item.size() > 3 && "ask".equals(item[3]);
             logStep(item[2], current, now);
         } else if (what.equals("sync")) {
             syncStep(current, now);
@@ -752,7 +937,9 @@ class BenchRobot {
         }
         Bench.line("@press", {"key" => "item " + id, "view" => "Menu", "t" => now});
         _pressAt = now;
+        _keyAt = now;
         current[1].onSelect(view.getItem(index));
+        look(false);
         return true;
     }
 
@@ -1026,7 +1213,9 @@ class BenchRobot {
     }
 
     private function confirmDelete(current, now as Number) as Void {
+        var before = UiFormat.exercise(getApp().controller().session(), _correction[0]);
         var fields = {"session" => getApp().controller().session()["id"], "entry" => _correction[0],
+            "sid" => Model.slotAt(before, _correction[1])["sid"],
             "slot" => _correction[1], "warmup" => _correction[1] >= Model.WARMUP_BASE, "t" => now};
         Bench.trying = SessionLogic.copyDictionary(fields);
         Bench.trying["what"] = "deleted";
@@ -1097,6 +1286,8 @@ class BenchRobot {
         }
     }
 
+    private var _leaveQuestion as Boolean = false;
+
     // Logs sets as the lifter would; _count so far in this step.
     private function logStep(target, current, now as Number) as Void {
         var view = current[0];
@@ -1119,7 +1310,11 @@ class BenchRobot {
                 impossible("log: the workout ended after " + _count.toString() + " sets");
             }
         } else if (view instanceof QuestionView) {
-            tap("start", current, now);
+            if (_leaveQuestion && _count >= target) {
+                advance();
+            } else {
+                tap("start", current, now);
+            }
         } else if (view instanceof SetEditView) {
             tap(view.benchCorrecting() ? "back" : "start", current, now);
         } else if (view instanceof OverviewView || view instanceof ExerciseView) {
@@ -1166,7 +1361,7 @@ class BenchRobot {
     private function fieldsOf(session, exercise, slot, values, now as Number) {
         var timed = "timed".equals(exercise["loadType"]);
         return {"session" => session["id"], "entry" => exercise["entryId"], "slot" => slot,
-            "warmup" => slot >= Model.WARMUP_BASE,
+            "sid" => Model.slotAt(exercise, slot)["sid"], "warmup" => slot >= Model.WARMUP_BASE,
             "reps" => timed ? null : values["reps"],
             "repsLeft" => !timed && exercise["unilateral"] == true ? values["reps"] : null,
             "weight" => weight(exercise, values["load100"]),
@@ -1237,7 +1432,21 @@ class BenchRobot {
         return UploadLogic.weightString(load100, exercise["loadUnit"]);
     }
 
-    private function doStep(item, now as Number) as Void {
+    // "agrees": the server compares both sides and asks again until the watch has taken over what
+    // the phone did. Opening the Overview makes the app look at once.
+    private function doStep(item, current, now as Number) as Void {
+        var agrees = item[1].equals("agrees");
+        if (agrees && _doState != 2) {
+            if (!getApp().controller().hasActiveSession()) {
+                advance();
+                return;
+            }
+            if (now - _lookedAt > 12000) {
+                _lookedAt = now;
+                tap(current[0] instanceof OverviewView ? "start" : "back", current, now);
+                return;
+            }
+        }
         if (_doState == 2) {
             if (_doError == null) {
                 advance();
@@ -1246,7 +1455,7 @@ class BenchRobot {
             }
             return;
         }
-        if (now - _since > 20000) {
+        if (now - _since > (agrees ? 60000 : 20000)) {
             fail("do: no reply");
             return;
         }
@@ -1255,8 +1464,11 @@ class BenchRobot {
         }
         _doState = 1;
         var action = item.slice(1, null);
-        if (action[0].equals("shows") && action.size() == 1) {
+        if ((action[0].equals("shows") && action.size() == 1) || agrees) {
             action.add(loggedSets());
+        }
+        if (agrees && now - _since > 45000) {
+            action.add("last");
         }
         Communications.makeWebRequest(URL + "do",
             {"run" => stored("bench.run", ""), "step" => _index, "do" => action}, {
@@ -1271,6 +1483,7 @@ class BenchRobot {
         var session = getApp().controller().session();
         var exercises = session == null ? [] : session["exercises"];
         var all = [];
+        var counts = [];
         for (var e = 0; e < exercises.size(); e++) {
             var exercise = exercises[e];
             var warmups = exercise["warmupSlots"];
@@ -1286,12 +1499,16 @@ class BenchRobot {
                 }
             }
             all.add(sets);
+            counts.add([warmupCount, exercise["slots"].size()]);
         }
-        return {"day" => session == null ? null : session["dayInWeek"], "sets" => all};
+        return {"day" => session == null ? null : session["dayInWeek"], "sets" => all, "counts" => counts};
     }
 
     function onDo(code as Number, data as Dictionary or String or Null) as Void {
-        if (code == 200 && data instanceof Dictionary) {
+        if (code == 200 && data instanceof Dictionary && data["again"] != null) {
+            _doState = 0;
+            _doDue = System.getTimer() + 1000;
+        } else if (code == 200 && data instanceof Dictionary) {
             _doState = 2;
             _doError = data["ok"] == true ? null : data.toString();
         } else {
@@ -1381,7 +1598,12 @@ class BenchRobot {
             var rpe = done == null ? null : done["rpe10"];
             var timed = "timed".equals(exercise["loadType"]);
             var oneSided = !timed && exercise["unilateral"] == true;
-            Bench.line("@set", {"session" => _dumpRecord["id"], "entry" => exercise["entryId"],
+            var sid = Model.slotAt(exercise, number)["sid"];
+            if (sid == null) {
+                var sids = stored("bench.sids." + _dumpRecord["id"], {});
+                sid = sids[exercise["entryId"] + "|" + number.toString()];
+            }
+            Bench.line("@set", {"session" => _dumpRecord["id"], "entry" => exercise["entryId"], "sid" => sid,
                 "name" => exercise["name"], "slot" => number, "warmup" => warmup,
                 "done" => done != null,
                 "reps" => done == null ? null : done["reps"],

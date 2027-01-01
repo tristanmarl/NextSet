@@ -110,6 +110,13 @@ module UiFormat {
         }
     }
 
+    // A short note in the bottom row, instead of the heart rate.
+    function drawNote(dc as Dc, cy as Number, text as String) as Void {
+        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
+        dc.drawText(dc.getWidth() / 2, cy, captionFont(), text,
+            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+    }
+
     // Heart and the live heart rate (from the running activity), or the given error in red.
     function drawHrRow(dc as Dc, cy as Number, error as String?) as Void {
         var font = Graphics.FONT_SMALL;

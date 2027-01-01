@@ -3,18 +3,21 @@
 import "./globals";
 import { SyncTestUtils_initTheApp, SyncTestUtils_mockDispatch } from "liftosaur/test/utils/syncTestUtils";
 import { freeUsersTableNames } from "liftosaur/lambda/dao/freeUserDao";
-import { UserDao } from "liftosaur/lambda/dao/userDao";
+import { UserDao, userTableNames } from "liftosaur/lambda/dao/userDao";
 import { Thunk_sync2 } from "liftosaur/src/ducks/thunks";
 import {
   Progress_addExercise,
   Progress_changeExercise,
   Progress_reindexEntries,
 } from "liftosaur/src/models/progress";
+import { Progress_updateRpeInExercise } from "liftosaur/src/models/progress";
 import { EquipmentUnits_follow } from "liftosaur/src/models/equipmentUnits";
 import { Reps_addSet } from "liftosaur/src/models/set";
+import { WarmupScheme_addSet } from "liftosaur/src/models/warmupScheme";
+import { Weight_build, Weight_roundConvertTo } from "liftosaur/src/models/weight";
 import { lb } from "liftosaur/node_modules/lens-shmens";
 import { programs, type Unit } from "./programs";
-import type { LiftSet, PhoneSet, PlanDay, State } from "./judge";
+import type { LiftSet, PhoneSet, PhoneTyped, PlanDay, State } from "./judge";
 
 export type ApiReply = { status: number; body: string; data: any; code?: string; workout?: any };
 
@@ -154,22 +157,35 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
   }
 
   // What the phone's user did to sets: the judge has to know, the server does not say who it was.
+  // By set id, which stays when sets move. The last word on a set counts.
   const phoneSets = new Map<string, PhoneSet>();
+  const phoneTyped: PhoneTyped[] = [];
   // The workout notes the phone's user typed last.
   let phoneNote: string | undefined;
+  // The robot's step of the running action, and whether what it does counts for the judge.
+  let step: number | undefined;
+  let counts = true;
+  // Warmups are addressed from 100, as the watch numbers them.
+  const listOf = (entry: any, s: number): [any[], number] =>
+    s >= 100 ? [entry.warmupSets, s - 100] : [entry.sets, s];
   function note(e: number, s: number, gone: boolean): void {
     const p = progress();
-    if (p == null) {
+    if (p == null || !counts) {
       return; // The sync after the tap found the workout finished.
     }
     const entry = p.entries[e];
-    const set = entry.sets[s];
-    phoneSets.set(`${p.week}/${p.dayInWeek}|${entry.id}|${s}`, {
+    const [list, index] = listOf(entry, s);
+    const set = list[index];
+    // The last word goes last, so that the order says which one it is.
+    phoneSets.delete(set.id);
+    phoneSets.set(set.id, {
       week: p.week,
       day: p.dayInWeek,
       entryId: entry.id,
-      warmup: false,
-      index: s,
+      warmup: s >= 100,
+      index,
+      id: set.id,
+      step,
       gone,
       set: liftSet(set),
     });
@@ -182,20 +198,42 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
     return value;
   }
 
+  const setAt = (e: number, s: number): any => {
+    const entry = need(progress()?.entries[e], "exercise");
+    const [list, index] = listOf(entry, s);
+    return need(list[index], "set");
+  };
+  const setLens = (e: number, s: number) =>
+    L().p("entries").i(e).p(s >= 100 ? "warmupSets" : "sets").i(s >= 100 ? s - 100 : s);
   const tick = (e: number, s: number) =>
-    run({ type: "CompleteSetAction", entryIndex: e, setIndex: s, mode: "workout", isPlayground: false, forceUpdateEntryIndex: false, isExternal: false });
+    run({
+      type: "CompleteSetAction",
+      entryIndex: e,
+      setIndex: s >= 100 ? s - 100 : s,
+      mode: s >= 100 ? "warmup" : "workout",
+      isPlayground: false,
+      forceUpdateEntryIndex: false,
+      isExternal: false,
+    });
   const weightOf = (n: number) => ({ value: n, unit: options.unit });
   const typed = (e: number, s: number, reps: number | null, weight: number | null) =>
     update(
-      sets(e)
-        .i(s)
-        .recordModify((x: any) => ({
-          ...x,
-          ...(reps == null ? {} : { completedReps: reps }),
-          ...(weight == null ? {} : { completedWeight: weightOf(weight) }),
-        })),
+      setLens(e, s).recordModify((x: any) => ({
+        ...x,
+        ...(reps == null ? {} : { completedReps: reps }),
+        ...(weight == null ? {} : { completedWeight: weightOf(weight) }),
+      })),
       "input-weight"
     );
+  // A removed set: a phone that is behind does not know what the watch logged in it, so its user
+  // cannot have meant to remove that (the watch sends it again).
+  const removes = (e: number, s: number) => {
+    if (online) {
+      note(e, s, true);
+    }
+  };
+  const remove = (list: any[], index: number) =>
+    list.filter((_, i) => i !== index).map((y, i) => ({ ...y, index: i }));
 
   const actions: Record<string, (...args: any[]) => Promise<unknown>> = {
     start: async () => {
@@ -207,29 +245,66 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
     offline: async () => setOnline(false),
     online: async () => setOnline(true),
     tick: async (e, s) => {
-      if (!need(progress()?.entries[e]?.sets[s], "set").isCompleted) {
+      if (!setAt(e, s).isCompleted) {
         await tick(e, s);
       }
       // Some taps only open a dialog on the phone, for example for a set without a weight.
-      if (progress() != null && !progress().entries[e].sets[s].isCompleted) {
+      if (progress() != null && !setAt(e, s).isCompleted) {
         throw new Error("The phone did not tick the set");
       }
       note(e, s, false);
     },
     untick: async (e, s) => {
-      if (need(progress()?.entries[e]?.sets[s], "set").isCompleted) {
+      if (setAt(e, s).isCompleted) {
         await tick(e, s);
       }
       note(e, s, true);
     },
+    // Into an open set the same taps only type.
     correct: async (e, s, reps, weight) => {
-      need(progress()?.entries[e]?.sets[s], "set");
+      if (!setAt(e, s).isCompleted) {
+        return actions.type(e, s, reps, weight);
+      }
       await typed(e, s, reps, weight);
       note(e, s, false);
     },
     type: async (e, s, reps, weight) => {
-      need(progress()?.entries[e]?.sets[s], "set");
+      const set = setAt(e, s);
       await typed(e, s, reps, weight);
+      const p = progress();
+      if (p != null && counts) {
+        phoneTyped.push({ id: set.id, week: p.week, day: p.dayInWeek, entryId: p.entries[e].id,
+          warmup: s >= 100, index: s % 100, step, reps, weight: weight == null ? null : weightOf(weight) });
+      }
+    },
+    rpe: async (e, s, rpe) => {
+      if (!setAt(e, s).isCompleted) {
+        throw new Error("The set is not ticked");
+      }
+      await update(
+        L().recordModify((p: any) => ({
+          ...Progress_updateRpeInExercise({ ...p, amrapModal: { entryIndex: e, setIndex: s } }, rpe),
+          amrapModal: undefined,
+        })),
+        "rpe"
+      );
+      note(e, s, false);
+    },
+    // "Edit Target" and Save, as the phone's bottom sheet stores it.
+    target: async (e, s, reps, weight) => {
+      setAt(e, s);
+      const entry = progress().entries[e];
+      const built = weight == null ? undefined : Weight_build(weight, options.unit);
+      await update(
+        setLens(e, s).recordModify((x: any) => ({
+          ...x,
+          ...(reps == null ? {} : { reps }),
+          ...(built
+            ? { originalWeight: built, weight: Weight_roundConvertTo(built, settings(), options.unit, entry.exercise) }
+            : {}),
+        })),
+        "save-target"
+      );
     },
     swap: async (e, exercise, equipment) => {
       need(progress()?.entries[e], "exercise");
@@ -241,13 +316,31 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
       need(progress()?.entries[e], "exercise");
       await update(sets(e).recordModify((x: any) => Reps_addSet(x, false)), "add-set");
     },
-    delset: async (e, s) => {
-      need(progress()?.entries[e]?.sets[s], "set");
-      note(e, s, true);
+    addwarmup: async (e) => {
+      const { exercise } = need(progress()?.entries[e], "exercise");
       await update(
-        sets(e).recordModify((x: any[]) => x.filter((_, i) => i !== s).map((y, i) => ({ ...y, index: i }))),
+        L().p("entries").i(e).p("warmupSets").recordModify((x: any) => WarmupScheme_addSet(x, exercise, settings())),
+        "add-warmupset"
+      );
+    },
+    delset: async (e, s) => {
+      setAt(e, s);
+      removes(e, s);
+      await update(
+        L()
+          .p("entries")
+          .i(e)
+          .p(s >= 100 ? "warmupSets" : "sets")
+          .recordModify((x: any[]) => remove(x, s % 100)),
         "delete-set"
       );
+    },
+    // A random run only removes a set nobody has done.
+    delopen: async (e, s) => {
+      if (setAt(e, s).isCompleted) {
+        throw new Error("The set is done");
+      }
+      await actions.delset(e, s);
     },
     addexercise: async (exercise, equipment) => {
       const count = need(progress(), "workout").entries.length;
@@ -256,11 +349,11 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
       );
     },
     delexercise: async (e) => {
-      need(progress()?.entries[e], "exercise").sets.forEach((_: unknown, s: number) => note(e, s, true));
+      need(progress()?.entries[e], "exercise").sets.forEach((_: unknown, s: number) => removes(e, s));
       await update(
         L()
           .p("entries")
-          .recordModify((x: any[]) => x.filter((_, i) => i !== e).map((y, i) => ({ ...y, index: i }))),
+          .recordModify((x: any[]) => remove(x, e)),
         "delete-exercise"
       );
     },
@@ -293,11 +386,68 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
     },
   };
 
+  // A change of the phone the watch is to lose against: its own change is newer and not sent yet.
+  actions.overruled = async (name, ...args) => {
+    counts = false;
+    try {
+      await actions[name](...args);
+    } finally {
+      counts = true;
+    }
+  };
+
+  // Two writes at the same moment: the phone's sync has read the server's copy and stores it only
+  // after the watch's next set write, so that one is answered 200 and is gone again.
+  const db: any = di.dynamo;
+  let held: { release: () => void; done: Promise<void> } | undefined;
+  actions.collide = async (name, ...args) => {
+    const was = online;
+    setOnline(false);
+    await actions[name](...args);
+    setOnline(was);
+    const put = db.put.bind(db);
+    let release!: () => void;
+    let parked!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const reached = new Promise<boolean>((resolve) => (parked = () => resolve(true)));
+    db.put = async (args: any) => {
+      if (args.tableName === userTableNames.prod.users) {
+        db.put = put;
+        parked();
+        await gate;
+      }
+      return put(args);
+    };
+    const done = sync();
+    if (!(await Promise.race([reached, done.then(() => false)]))) {
+      db.put = put;
+      throw new Error("The phone's sync stored nothing: no collision");
+    }
+    held = { release, done };
+  };
+  async function request(method: string, path: string, headers: Record<string, string>, body?: string) {
+    const collision = method === "POST" && path.startsWith("/api/v1/workout/sets") ? held : undefined;
+    const reply = await handle(method, path, headers, body);
+    if (collision) {
+      held = undefined;
+      collision.release();
+      await collision.done;
+    }
+    return reply;
+  }
+
   // Every action is on an up-to-date phone unless it is offline, and ends with the phone's sync.
-  async function phone(name: string, args: unknown[] = []): Promise<void> {
+  async function phone(name: string, args: unknown[] = [], at?: number): Promise<void> {
     const action = actions[name];
     if (action == null) {
       throw new Error("Unknown phone action: " + name);
+    }
+    step = at;
+    // The collision's sync is the held one.
+    if (name === "collide") {
+      await sync();
+      await action(...args);
+      return;
     }
     await sync();
     await action(...args);
@@ -330,6 +480,7 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
         })),
       })),
       phoneSets: [...phoneSets.values()],
+      phoneTyped,
       phoneNote,
     };
   }
@@ -340,13 +491,15 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
   const edit = (change: (lens: any) => any) => update(change(L()), "edit");
 
   return {
-    key, programId, handle, api, must, phone, tap, edit, sync, phoneState: progress, state, di, userId,
+    key, programId, handle: request, api, must, phone, tap, edit, sync, phoneState: progress, state, di, userId,
+    collision: () => held != null,
     phoneSets: () => [...phoneSets.values()],
   };
 }
 
 function liftSet(set: any): LiftSet {
   return {
+    id: set.id,
     done: !!set.isCompleted,
     reps: set.completedReps ?? null,
     repsLeft: set.completedRepsLeft ?? null,

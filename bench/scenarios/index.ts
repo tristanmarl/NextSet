@@ -6,6 +6,7 @@ import { full } from "./full";
 import { liveScenarios } from "./live";
 import { lostFinish, lostSets, lostStart } from "./lost";
 import { offline } from "./offline";
+import { receiveScenarios } from "./receive";
 import { sameday } from "./sameday";
 import { blocked, programChanged } from "./stuck";
 import { sweeps } from "./sweep";
@@ -18,6 +19,7 @@ export const scenarios: Scenario[] = [
   ...faultScenarios,
   ...liveScenarios,
   ...endingScenarios,
+  ...receiveScenarios,
   ...sweeps,
   largest,
 ];

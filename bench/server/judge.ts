@@ -1,5 +1,5 @@
 // Pure: compares what the app says (the line protocol of bench/README.md) with what Liftosaur has.
-// Checks 1 to 7 (8: live scenarios) of "What the judge checks after every run" in docs/LIVE_WORKOUT_PLAN.md.
+// Checks 1 to 7 (8: live scenarios, 9: the watch takes over from the phone) of "What the judge checks after every run" in docs/LIVE_WORKOUT_PLAN.md.
 import { parse, sessionsDumped, type Event } from "./lines";
 import { compareRecording, record, type LogEntry, type Request } from "./recording";
 import type { Replay, Snapshot } from "./replay";
@@ -8,6 +8,7 @@ export type { LogEntry };
 
 export type Weight = { value: number; unit: string };
 export type LiftSet = {
+  id?: string;
   done: boolean;
   reps: number | null;
   repsLeft: number | null;
@@ -22,8 +23,11 @@ export type PlanDay = {
   entries: { entryId: string; name: string; sets: number; warmups: number }[];
 };
 type SetId = { week: number; day: number; entryId: string; warmup: boolean; index: number };
-// A set the phone's user ticked or corrected, or (gone) un-ticked or removed.
-export type PhoneSet = SetId & { gone: boolean; set: LiftSet };
+// A set the phone's user ticked or corrected, or (gone) un-ticked or removed. "step": the robot's
+// step during which it happened.
+export type PhoneSet = SetId & { id?: string; step?: number; gone: boolean; set: LiftSet };
+// Values typed into an open set.
+export type PhoneTyped = SetId & { id: string; step?: number; reps: number | null; weight: Weight | null };
 export type State = {
   programId: string;
   start: { week: number; day: number };
@@ -38,6 +42,7 @@ export type State = {
     entries: { entryId: string; warmups: LiftSet[]; sets: LiftSet[] }[];
   }[];
   phoneSets: PhoneSet[];
+  phoneTyped?: PhoneTyped[];
   phoneNote?: string;
   // First working set of each exercise of the start day, as the program says it now.
   weights: (string | null)[];
@@ -51,6 +56,12 @@ export type Expect = {
   open?: boolean;
   // A live workout: check 8, and in check 5 no request during the workout near an alert.
   live?: true;
+  // The watch takes over what the phone changes (setting "liveSync" 2): checks 1 to 3 hold the last
+  // word on a set, the watch's or the phone's, against both sides, and check 9 says when it may come.
+  receive?: true;
+  // Instead of records and advanced, for random runs with a phone: one workout in Liftosaur per
+  // workout the watch saved. What the program makes of the phone's changes nobody can tell before.
+  saved?: true;
   // An older upload may still be going during the workout: it is not live work and may meet an alert.
   uploadsMeanwhile?: true;
   // State.weights afterwards: shows a progression that ran twice or not at all.
@@ -68,7 +79,7 @@ export type Check = { id: string; ok: boolean; text: string };
 export type Verdict = { ok: boolean; checks: Check[] };
 
 type Values = Omit<LiftSet, "done">;
-type WatchSet = SetId & { session: string; values: Values };
+type WatchSet = SetId & { sid?: string; session: string; values: Values };
 
 // The real world against the one of the replay.
 function against(replay: Replay | undefined): string[] {
@@ -181,6 +192,7 @@ export function judge(
       entryId: entry?.entryId ?? "unknown " + d.entry,
       warmup,
       index: warmup && d.slot >= 100 ? d.slot - 100 : d.slot,
+      ...(d.sid == null ? {} : { sid: String(d.sid) }),
       values: values(d),
     };
   }
@@ -247,7 +259,8 @@ export function judge(
       for (const [warmup, list] of [[true, e.warmups], [false, e.sets]] as const) {
         list.forEach((set, index) => {
           if (set.done) {
-            result.set(key({ week: record.week, day: record.day, entryId: e.entryId, warmup, index }), set);
+            const at = { week: record.week, day: record.day, entryId: e.entryId, warmup, index };
+            result.set(key(at), set);
           }
         });
       }
@@ -287,6 +300,137 @@ export function judge(
       text: problems.length === 0 ? fine : problems.slice(0, 6).join("; ") + (problems.length > 6 ? "; ..." : ""),
     });
   const nothingLogged = logged.size + trying.size === 0 ? ["no set was logged: nothing to check"] : [];
+  const taken = expect.receive ? takenOver() : undefined;
+
+  // With "receive" a set has one last word, the watch's or the phone's. Sets are told apart by
+  // Liftosaur's id, which stays when they move, else by position.
+  function takenOver() {
+    const idKey = (s: SetId, id: string) => `${day(s)}|${s.entryId}|#${id}`;
+    // The id of a position: the first one said, before anything moved.
+    const alias = new Map<string, string>();
+    const say = (s: SetId, id: unknown) => {
+      if (id != null && !alias.has(key(s))) {
+        alias.set(key(s), idKey(s, String(id)));
+      }
+    };
+    for (const { name, data } of events) {
+      if (name === "sid" || name === "logged" || name === "corrected" || name === "set") {
+        say(watchSet(data, data.name), data.sid);
+      }
+    }
+    for (const p of [...state.phoneSets, ...(state.phoneTyped ?? [])]) {
+      say(p, p.id);
+    }
+    const canon = (s: SetId & { sid?: string }) => (s.sid != null ? idKey(s, s.sid) : (alias.get(key(s)) ?? key(s)));
+    const phoneKey = (p: SetId & { id?: string }) => (p.id != null ? idKey(p, p.id) : key(p));
+
+    // Where in the output the phone acted: at the robot's step.
+    const stepAt = (step?: number) => {
+      if (step == null) {
+        return -1;
+      }
+      const at = events.findIndex((e) => e.name === "step" && e.data.i === step);
+      return at < 0 ? events.length : at;
+    };
+    const discards = events.flatMap((e, at) =>
+      e.name === "discarded" ? [{ at, day: day(sessionDay(String(e.data.session))) }] : []
+    );
+    const thrownAway = (p: PhoneSet) => discards.some((d) => d.day === day(p) && stepAt(p.step) < d.at);
+
+    // null: the set is not to be done.
+    const wanted = new Map<string, { set: SetId; values: Values | null }>();
+    const timeline = [
+      ...events.map((event, at) => ({ at, event, phone: undefined as PhoneSet | undefined })),
+      ...state.phoneSets.filter((p) => !thrownAway(p)).map((p) => ({ at: stepAt(p.step) + 0.5, event: undefined, phone: p })),
+    ].sort((a, b) => a.at - b.at);
+    for (const { at, event, phone } of timeline) {
+      if (phone) {
+        wanted.set(phoneKey(phone), { set: phone, values: phone.gone ? null : phone.set });
+        continue;
+      }
+      const { name, data } = event!;
+      if ((name !== "logged" && name !== "corrected" && name !== "deleted") || discarded.has(String(data.session))) {
+        continue;
+      }
+      const set = watchSet(data);
+      const id = canon(set);
+      let now: Values | null = name === "deleted" ? null : set.values;
+      if (name === "logged") {
+        // The watch leaves out what the lifter did not change: the typed value counts.
+        const typed = (state.phoneTyped ?? []).filter((t) => phoneKey(t) === id && stepAt(t.step) < at).at(-1);
+        now = { ...now!, ...(typed?.reps != null ? { reps: typed.reps } : {}), ...(typed?.weight ? { weight: typed.weight } : {}) };
+      }
+      wanted.set(id, { set, values: now });
+    }
+    const caught = new Set([...trying].map((id) => id.slice(id.indexOf("|") + 1)));
+
+    // Every done set of Liftosaur once, under both its names.
+    const done = state.records.flatMap((record) =>
+      record.entries.flatMap((e) =>
+        ([[true, e.warmups], [false, e.sets]] as const).flatMap(([warmup, list]) =>
+          list.flatMap((set, index) => {
+            const at = { week: record.week, day: record.day, entryId: e.entryId, warmup, index };
+            const names = [key(at), ...(set.id != null ? [idKey(at, set.id)] : [])];
+            return set.done ? [{ record, names, pos: key(at), values: set as Values }] : [];
+          })
+        )
+      )
+    );
+    const found = (s: WatchSet | SetId, name: string) => {
+      const records = "session" in s ? recordsOf(s as WatchSet).map((r) => r.record) : state.records;
+      return done.filter((d) => records.includes(d.record) && d.names.includes(name));
+    };
+    const once = (s: WatchSet | SetId, name: string, want: Values, problems: string[]) => {
+      const there = found(s, name);
+      if (there.length !== 1) {
+        problems.push(`${name} is in Liftosaur ${there.length} times`);
+      } else if (!sameValues(want, there[0].values)) {
+        problems.push(`${name}: ${text(want)} expected, Liftosaur has ${text(there[0].values)}`);
+      }
+    };
+
+    const first: string[] = wanted.size === 0 ? ["no set was logged: nothing to check"] : [];
+    for (const [id, { set, values: want }] of wanted) {
+      if (caught.has(key(set)) || missing === "all" || excused.has(key(set))) {
+        continue;
+      }
+      if (want) {
+        once(set, id, want, first);
+      } else if (found(set, id).length) {
+        first.push(`${id} was taken back, Liftosaur has it`);
+      }
+    }
+    const second: string[] = [];
+    for (const d of done) {
+      if (!d.names.some((n) => wanted.get(n)?.values || caught.has(n))) {
+        second.push(`${d.names.at(-1)} is in Liftosaur, nobody logged it`);
+      }
+    }
+    if (done.length === 0 && expect.records !== 0) {
+      second.push("Liftosaur has no set at all");
+    }
+    // Watch history and Liftosaur, both ways: no word of the phone excuses a difference here.
+    const third: string[] = [];
+    const held = dumped
+      .filter((d) => d.session.where === "history")
+      .flatMap((d) => d.sets.filter((set) => set.done).map((set) => watchSet(set, set.name)));
+    if (held.length === 0 && expect.records !== 0) {
+      third.push("the watch printed no history");
+    }
+    for (const set of held) {
+      if (missing !== "all" && !excused.has(key(set))) {
+        once(set, canon(set), set.values, third);
+      }
+    }
+    const onWatch = new Set(held.map(canon));
+    const days = new Set(held.map(day));
+    for (const d of done) {
+      if (days.has(day(d.record)) && !d.names.some((n) => onWatch.has(n)) && missing !== "all" && !excused.has(d.pos)) {
+        third.push(`${d.names.at(-1)} is in Liftosaur, not in the watch's history`);
+      }
+    }
+    return { first, second, third, count: done.length, wanted: wanted.size };
+  }
 
   const first: string[] = [...nothingLogged];
   for (const [id, set] of kept) {
@@ -295,7 +439,11 @@ export function judge(
       compare(set, first);
     }
   }
-  add("1", first, `${logged.size} logged sets are in Liftosaur once, or missing on purpose`);
+  if (taken) {
+    add("1", taken.first, `${taken.wanted} sets are in Liftosaur as the last one to touch them left them`);
+  } else {
+    add("1", first, `${logged.size} logged sets are in Liftosaur once, or missing on purpose`);
+  }
 
   const second: string[] = [...nothingLogged];
   const known = new Set(kept.map(([, set]) => key(set)));
@@ -318,7 +466,7 @@ export function judge(
   if (count === 0 && expect.records !== 0) {
     second.push("Liftosaur has no set at all");
   }
-  add("2", second, `${count} sets in Liftosaur, all logged by somebody`);
+  add("2", taken ? taken.second : second, `${count} sets in Liftosaur, all logged by somebody`);
 
   const third: string[] = [...nothingLogged];
   if (expect.records === 0) {
@@ -350,12 +498,17 @@ export function judge(
       }
     }
   }
-  add("3", third, `watch history (${saved.length} sets) and Liftosaur agree`);
+  add("3", taken ? taken.third : third, `watch history (${saved.length} sets) and Liftosaur agree`);
 
   const fourth: string[] = [];
   const perWeek = state.plans.length;
   if (expect.replay) {
     fourth.push(...against(replayed));
+  } else if (expect.saved) {
+    const workouts = dumped.filter((d) => d.session.where === "history" && d.sets.some((s) => s.done)).length;
+    if (state.records.length !== workouts) {
+      fourth.push(`${state.records.length} workouts in Liftosaur, the watch saved ${workouts}`);
+    }
   } else if (perWeek === 0) {
     fourth.push("no plan: nothing to check");
   } else {
@@ -367,13 +520,13 @@ export function judge(
     }
   }
   if (expect.weights == null) {
-    if (!expect.replay && expect.advanced! > 0) {
+    if (!expect.replay && !expect.saved && expect.advanced! > 0) {
       fourth.push("the scenario expects no weights: nothing to check");
     }
   } else if (JSON.stringify(state.weights) !== JSON.stringify(expect.weights)) {
     fourth.push(`the program's weights are ${state.weights.join(", ")}, expected ${expect.weights.join(", ")}`);
   }
-  if (!expect.replay && state.records.length !== expect.records) {
+  if (!expect.replay && !expect.saved && state.records.length !== expect.records) {
     fourth.push(`${state.records.length} workouts in Liftosaur, expected ${expect.records}`);
   }
   if (waiting !== (expect.waiting ?? 0)) {
@@ -387,7 +540,9 @@ export function judge(
     fourth,
     expect.replay
       ? `${state.records.length} workouts, as with nothing going wrong`
-      : `${state.records.length} workouts, program moved on by ${expect.advanced}`
+      : expect.saved
+        ? `${state.records.length} workouts, as many as the watch saved`
+        : `${state.records.length} workouts, program moved on by ${expect.advanced}`
   );
 
   // @logged and its START press come in either order.
@@ -405,13 +560,22 @@ export function judge(
     }
     presses++;
     let commits = 0;
+    // The commit of a phone change (commitMerged) is not the press's.
+    let merged = false;
     for (let j = Math.min(i, press) + 1; j < events.length; j++) {
       const next = events[j];
       if (j !== press && (next.name === "press" || next.name === "again" || next.name === "launch")) {
         break;
       }
-      if (next.name === "commit" && next.data.domain === "active") {
-        commits++;
+      // A later alert (the rest is over): what is stored after it is the app's own doing.
+      if (next.name === "buzz" && next.data.t - events[press].data.t > 2000) {
+        break;
+      }
+      if (next.name === "mergecommit") {
+        merged = true;
+      } else if (next.name === "commit" && next.data.domain === "active") {
+        commits += merged ? 0 : 1;
+        merged = false;
       }
     }
     if (commits !== 1) {
@@ -424,12 +588,15 @@ export function judge(
   // Rule R5: no request within 3 s of a vibration (2.9: timers fire a little late). A press that
   // logs vibrates at once and nobody knows of it before: only what comes after it counts then.
   const requests = of("request").filter((r) => r.active);
+  // The same for taking over a phone change, which saves.
+  const changes = of("phonechange");
   if (expect.live && !expect.uploadsMeanwhile) {
+    const work = [...requests.map((r) => ["a request", r.t]), ...changes.map((c) => ["a phone change taken over", c.t])];
     for (const { t: buzz } of of("buzz")) {
       const pressed = of("press").some((p) => (p.key === "start" || p.key === "menu") && buzz - p.t >= 0 && buzz - p.t <= 500);
-      for (const { t } of requests) {
+      for (const [what, t] of work) {
         if (t - buzz < 2900 && buzz - t < (pressed ? 0 : 2900)) {
-          fifth.push(`a request ${Math.abs(t - buzz)} ms ${t < buzz ? "before" : "after"} an alert`);
+          fifth.push(`${what} ${Math.abs(t - buzz)} ms ${t < buzz ? "before" : "after"} an alert`);
         }
       }
     }
@@ -450,10 +617,11 @@ export function judge(
     sixth.push("the app sent no request");
   }
   const unreached = of("unreached");
-  if (!expect.replay) {
+  const random = expect.replay || expect.saved;
+  if (!random) {
     sixth.push(...unusedFaults);
   }
-  if (expect.replay) {
+  if (random) {
     // A random run may set up what never happens.
   } else if (!expect.sweep) {
     sixth.push(...unreached.map((c) => `the crash ${c.what} ${c.n} was not reached`));
@@ -492,6 +660,25 @@ export function judge(
       eighth.push(`the phone's notes are gone, Liftosaur has ${notes || "no workout"}`);
     }
     add("8", eighth, `${requests.length} requests during a workout, ${looks.length} looks at it as expected`);
+  }
+
+  // Rule R4: nothing changes under the thumb. The app waits 2 s after a key, measured a little
+  // later by the robot.
+  if (expect.receive) {
+    const ninth = changes.flatMap((c) => {
+      const under = c.view !== "Overview" && c.view !== "Exercise"
+        ? `over the screen ${c.view}`
+        : c.timed
+          ? "during a timed set"
+          : c.sinceKey < 1900
+            ? `${c.sinceKey} ms after a key`
+            : null;
+      return under ? [`a phone change was taken over ${under}`] : [];
+    });
+    if (changes.length === 0 && !expect.saved) {
+      ninth.push("the watch took over no phone change: nothing to check");
+    }
+    add("9", ninth, `${changes.length} phone changes taken over, none under the thumb`);
   }
 
   return { ok: checks.every((c) => c.ok), checks };

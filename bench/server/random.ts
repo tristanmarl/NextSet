@@ -170,7 +170,64 @@ function noise(r: Random): Step[] {
   return [["do", "sync"]];
 }
 
-export function randomScenario(seed: number): RandomScenario {
+// What the phone's user does to the open workout. Only what leaves no doubt about the result: no
+// un-tick (a set the watch logged is sent again within 60 s), no removed set that is done, nothing
+// that changes what the watch has not logged yet in a way only it can see (targets, typed values).
+function phoneChange(r: Random): unknown[] {
+  const what = r.pick(["tick", "tick", "correct", "correct", "addset", "addwarmup", "delset"]);
+  const e = r.int(0, 2);
+  const s = r.int(0, 2);
+  if (what === "correct") {
+    return [what, e, s, r.int(3, 10), 5 * r.int(2, 30)];
+  }
+  return what === "addset" || what === "addwarmup" ? [what, e] : [what === "delset" ? "delopen" : what, e, s];
+}
+
+// The run of the seed with the watch taking over what the phone changes: its steps without crashes
+// and restarts (a crash in a live step ends the live workout), with phone changes between them, and
+// no added set (one not logged yet is never sent, so the two sides could not be compared). The
+// phone changes come from a generator of their own: the seed's other runs stay as they are.
+function withPhone(base: RandomScenario, seed: number): RandomScenario {
+  const r = generator(seed ^ 0x5eed);
+  const both: Step[] = [["do", "back"], ["do", "agrees"]];
+  const head = base.steps.slice(0, sync.length);
+  const end = base.steps.slice(-4);
+  const between = base.steps
+    .slice(sync.length, -4)
+    .filter(([name, what]) => !["crash", "die", "quit"].includes(name) && !(name === "maybe" && what === "add"));
+  const steps: Step[] = [];
+  const optional: number[] = [];
+  const push = (step: Step, can: boolean) => {
+    if (can) {
+      optional.push(head.length + steps.length);
+    }
+    steps.push(step);
+  };
+  for (const step of between) {
+    // Before the save: the watch has everything by then.
+    if (step[0] === "maybe" && step[1] === "save") {
+      both.forEach((s) => push(s, true));
+    }
+    push(step, true);
+    if (step[0] === "maybe" && step[1] === "log" && r.chance(0.4)) {
+      // Both sides agree before and after, else whose change counts would be open.
+      both.forEach((s) => push(s, true));
+      push(["do", "maybe", ...phoneChange(r)], true);
+      both.forEach((s) => push(s, true));
+    }
+  }
+  both.forEach((s) => push(s, true));
+  return {
+    ...base,
+    name: base.name + "-sync",
+    prefs: { liveSync: 2 },
+    steps: [...head, ...steps, ...end],
+    optional,
+    expect: { live: true, receive: true, saved: true },
+  };
+}
+
+export function randomScenario(seed: number, phone = false): RandomScenario {
   const r = generator(seed);
   const unit: Unit = r.chance(0.3) ? "lb" : "kg";
   const { text, exercises } = program(r, unit);
@@ -205,7 +262,7 @@ export function randomScenario(seed: number): RandomScenario {
   }
   const between = lifter.flatMap((step) => [...(r.chance(0.25) ? noise(r) : []), step]);
   const end: Step[] = [["do", "back"], ["crash"], ["maybe", "save"], ["lifter", "upload"]];
-  return {
+  const scenario: RandomScenario = {
     name: "random-" + seed,
     about: "A random run",
     recording: false,
@@ -214,4 +271,5 @@ export function randomScenario(seed: number): RandomScenario {
     optional: between.map((_, i) => sync.length + i),
     expect: { replay: true },
   };
+  return phone ? withPhone(scenario, seed) : scenario;
 }

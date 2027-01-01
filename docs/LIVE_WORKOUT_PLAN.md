@@ -119,7 +119,7 @@ These facts shape the design. In the harness each one becomes a test.
 | `POST /workout/start` with the same program, day and `startTime` returns the open workout (200) with the same set ids. Another `startTime`: `409 workout_already_active`. | tested | The upload at the end can run unchanged on a workout that is already open. |
 | Set writes are last-writer-wins and can be repeated. Every reply is the whole workout: 16 KB of JSON for 5 exercises, 33 KB for 10 with 4 sets and 2 warmups each. In the watch's memory that is up to 95 KB. | tested | No conflict protocol is needed, but every reply is expensive. |
 | `POST /workout/sets` is all or nothing: one unknown set id rejects the whole batch. | tested | After a rejection, sets go one by one. |
-| Two writes at the same moment are both answered with 200, and **one of them is lost**. The server reads the user record, changes it and stores it without checking for another save in between. Reproduced with two API writes and a database delay of 10 ms; a write that collides with the phone app's own save is not tested. | tested | A set the server confirmed can still be missing. R3 is needed, not just careful. |
+| Two writes at the same moment are both answered with 200, and **one of them is lost**. The server reads the user record, changes it and stores it without checking for another save in between. Reproduced with two API writes and a database delay of 10 ms; a phone sync that read before the watch's write and stores after it drops that write too. | tested | A set the server confirmed can still be missing. R3 is needed, not just careful. |
 | Prompted variables must come with the last open set of an exercise, and with every set that also asks for an RPE. On a set that is already complete they are ignored. | tested | They go with every set, as in today's upload. The last set waits until the question on the watch is answered. |
 | Reps, weight and RPE of a completed set can be changed by sending it again. `completed: null` opens it. | tested | Corrections need nothing special. |
 | The server stamps a set with the time it arrives. | source | Sets sent live get real times inside Liftosaur, late ones do not. [Issue 728](https://github.com/astashov/liftosaur/issues/728) stays useful. |
@@ -394,6 +394,84 @@ The expected use: something was logged wrong, and typing is easier on the phone.
   or the Garmin activity.
 - A written lap cannot be changed: the Garmin activity shows the old lap and the new one.
 
+### How step 2 is built
+
+Settled 2027-01-01, where it differs from the text above it counts. Setting value 2, "Send and receive"; with 0 and 1
+requests and stored records stay exactly as they are.
+
+**Ids travel with the sets.** Phone changes move slot numbers, and session and record are two writes. So with value 2
+every slot, warmups included, carries the optional field `sid` (Liftosaur's set id), stamped by the first merge after
+the workout is open. A set added on the watch to such an exercise gets its own new id at once. The record `live` keeps
+its form and its keys `entryId|slot`, but `LiveLogic.rekey(session, record)` puts its rows in the session's order by
+id: after every merge, when a record is loaded, and before Save. The session is written first, then the record; a crash
+between them costs at most a repeated send. A set added on the watch that Liftosaur does not have yet has the reserved
+text `Liftosaur.LIVE_NEW`: sent with `append` once it is logged, also by the final upload, never sent while open.
+
+**One rule instead of a table.** B = the record's text, W = the watch's, S = the server's (the five values of
+`LiveLogic.rowText`, without prompted answers, which a reply does not repeat; "" for an open set).
+
+| | Result |
+| --- | --- |
+| S = W | nothing to do; the record takes it |
+| S = B | the watch's version stays and is sent if it differs |
+| W = B, S differs | the phone's version, except the two rows below |
+| W, B and S all differ | the watch's version, sent again |
+| S open or gone, W = B logged on the watch | un-ticked or removed only with [the signs](#un-ticked-or-lost); else open: sent again, gone: stays and is not sent |
+| S open or gone, W logged from the phone (`completed["phone"]`) | follows the phone |
+
+"A later reply had shown it" is kept in memory only, and the reply to the write of that very set does not count. After a restart a set counts as not shown, so it is sent again
+rather than opened.
+
+**Open sets.** `planTargets` and the draft follow the server's target. A field the lifter changed on that very set stays:
+`updateDraft` marks it in the draft (`ownLoad`, `ownReps`; `durationEdited` exists), only in slots with a `sid`. A carried
+weight is not marked. A typed weight becomes the draft without a mark. An un-ticked set keeps its logged values, marked.
+
+**Typed values.** In the first live write of a set, weight or reps are left out when the value equals the target and is
+not marked, and the target is not null. Reps of an AMRAP set and an asked weight (`60kg+`) are always sent: Liftosaur
+refuses the set without them (`missing_set_input`), so a value typed there on the phone does not count. The reply then shows what was logged. The final upload always sends the values:
+without a connection between typing and Save, the watch's count. The same holds when Save comes before the watch could
+take over the reply to a set it sent without weight or reps.
+
+**Order.** Server sets in the server's order, then the sets only the watch has. The record's planned count is the number
+of server sets. `rest`, `lastCompleted` and `timedRun` move along; a rest whose set opened or went ends. A phone tick
+starts no rest and ends none.
+
+**Swap.** Same Liftosaur entry, other `exerciseId` or name: name, equipment, type, unit, step and targets are new, all
+open drafts too, marked or not; "last time" is empty. A swap can also add or remove sets and warmups in the same look. With a logged set and another load type or unit the watch keeps its
+version of the exercise. This, more than 10 sets in an exercise and more than 60 in the workout are "not shown".
+
+**Memory.** A parsed reply takes about 3 KB per set, two thirds of it `loading` (probe in the simulator, 2027-01-01). With a
+workout running, the fr255s has 133 KB left while it holds a reply of 30 sets, and 13 KB with 60; the fenix6xpro has 736 KB
+with 60. So the reply callback looks at the free memory first: below a floor of 60 KB, and on -402 or -403, the reply is
+dropped, the watch stops looking for this workout and says "Phone change not shown" once. Logged sets still go out.
+The floor is a guess until a real fr255-class watch has been tried.
+
+**Not in step 2:** entries the record does not know are taken out of a reply before it is checked (one without reps would
+make all of it unusable). Entries missing in the reply are left alone.
+
+**Applying.** Reply callback: note only. Then one timer step each: check, reduce (and free the reply), merge in parts that
+fit the watchdog, commit, record, one FIT lap per step (new values, or void). If the session changed since the merge
+began, drafts included, the merge starts again from the reduced form. Only over the Overview or the exercise screen,
+outside its edit mode, 2 s after the last key and in the quiet times of step 1; else the reply is dropped and asked for
+again.
+
+```
+LiveMerge.reduce(reply, record) as Array?            // takes the unknown entries out, null: not usable
+  [[session entryId, Catalog entry, working sets, warmups], ...]   a set: [set id, text, typed load100 or null]
+LiveMerge.merge(session, record, looks, seen, now, config) as Dictionary?   // null: nothing changed; looks may be a part
+  {"session", "record", "laps" [[entryId, lap payload], ...], "changed" [entryId, ...], "notShown" Boolean}
+Catalog.projectEntry(...), Catalog.sessionExercise(...)             // taken out of projectChecked and createSession
+```
+
+Two properties are tested with random input: merging the same reply twice changes nothing the second time, and a reply
+that matches the session changes nothing at all.
+
+| Part | Content | Needs |
+| --- | --- | --- |
+| **2a Merge** | `LiveMerge.mc`, the two functions out of `Catalog`, `sid`, `rekey`, `LIVE_NEW`, marks, unit and fuzz tests, heavy steps in the watchdog probe | – |
+| **2b Link** | Looks every 20 s, staged applying, laps, "Changed on phone", "Phone change not shown", the setting | 2a |
+| **2c Bench** | The phone's changes in the test server, scenarios for journeys 6, 8, 10 to 16, 19, 23, the collisions, the old phone; a broken build per new check; phone changes in the random runs | runs with 2a |
+
 ## Step 3: take over exercises
 
 | On the phone | On the watch |
@@ -567,6 +645,7 @@ The design assumes the first answer. All of them can change without a rewrite.
 
 ## Worth asking Liftosaur for
 
+Asked once, after all three steps are built and the real workouts are done (gate 5), with their battery numbers.
 Steps 1 to 3 can be built without any of this. The first wish lets the watch show what will be logged, the second
 makes step 2 cheap.
 

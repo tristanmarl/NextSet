@@ -53,6 +53,10 @@ class Probe {
     private var _live as Dictionary? = null;
     private var _keys as Array = [];
     private var _sent as Dictionary = {};
+    private var _looks as Array = [];
+    // reply() without the "loading" blocks.
+    private var _light as Boolean = false;
+    private var _session as Dictionary? = null;
     // The measurements to run (probe.py fills it in); empty = all.
     private const ONLY = [] as Array<Number>;
     // Percent of the budget to use up after a step (probe.py fills it in); 0 = measure exactly.
@@ -66,7 +70,7 @@ class Probe {
     // and 44 (close, which registers a background reminder).
     private const LIST = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
         23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 45,
-        46, 47, 48, 49, 50, 51, 52, 53, 54, 55] as Array<Number>;
+        46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 59, 60, 61] as Array<Number>;
     private var _k as Number = 0;
     private var _running as Boolean = false;
     private var _page as Number = 0;
@@ -211,6 +215,12 @@ class Probe {
             case 54: return liveUpload(3);
             // 55 = live upload: save and send
             case 55: return liveUpload(4);
+            // 59 = live: reduce a reply of 12 exercises and 60 sets
+            case 59: return liveMerge(1);
+            // 60 = live: reduce a part of its looks
+            case 60: return liveMerge(2);
+            // 61 = live: merge a part of them
+            case 61: return liveMerge(3);
             // 56 = phone finished: read the history
             case 56: return phoneUpload(["replyfound", "answer", "map"]);
             // 57 = phone finished: compare and done
@@ -223,23 +233,59 @@ class Probe {
 
     // A full workout that was never sent, so every set is to go. n = steps of the link.
     private function live(n as Number) as Array {
-        var q = ["fullactive", "ctl", "reply1"] as Array;
+        var q = ["fullactive", "ctl", "lightreply"] as Array;
         var steps = ["livecheck", "liveopen", "livepending", "livebody", "liveconfirm", "livesave"];
         for (var i = 0; i < n; i++) { q.add(steps[i]); }
         return q;
     }
 
+    // A day of 12 exercises and 60 sets, every set logged and confirmed, and a reply in which
+    // the phone changed every one of them. n: 1 = reduce, 2 = the first part of the looks, 3 =
+    // merge one part.
+    private function liveMerge(n as Number) as Array {
+        var q = ["noactive", "liveday", "livestart", "liverecorded", "liveother",
+            "livereduce"] as Array;
+        if (n > 1) { q.add("livepart"); }
+        if (n > 2) { q.add("livemerge"); }
+        return q;
+    }
+
+    // light: without the blocks nothing but the typed weight is read from, for the setup steps.
+    private function wideDay(light as Boolean) as Dictionary {
+        var list = [] as Array;
+        for (var i = 0; i < 12; i++) {
+            var rows = [] as Array;
+            var wu = [] as Array;
+            for (var k = 0; k < 5; k++) {
+                var set = Seed.apiSet("set-" + i + "x" + k, k);
+                if (light) { Catalog.dropUnused(set); }
+                set["isWarmup"] = k > 2;
+                if (k > 2) { wu.add(set); } else { rows.add(set); }
+            }
+            list.add({"entryId" => "entry" + i, "exerciseId" => "exercise_barbell_" + i,
+                "equipment" => "barbell", "name" => "Bent Over Barbell Row Wide " + i,
+                "superset" => null, "warmupSets" => wu, "sets" => rows});
+        }
+        var day = {"data" => {"workout" => {"programId" => "x0001xxx",
+            "dayName" => "Week 12 - Upper Body Strength 1",
+            "dayData" => {"day" => 1, "week" => 1, "dayInWeek" => 1},
+            "startTime" => 1790752141000l}}};
+        var workout = (day["data"] as Dictionary)["workout"] as Dictionary;
+        workout["entries"] = list;
+        return day;
+    }
+
     // The upload of that workout's job with its record; n = map steps after the start reply.
     private function liveUpload(n as Number) as Array {
-        var q = ["noactive", "oneupload", "reply1", "liverecord", "ctl", "pump", "reply1", "answer", "map",
-            "nopast", "reply1", "answer"] as Array;
+        var q = ["noactive", "oneupload", "lightreply", "liverecord", "ctl", "pump", "lightreply", "answer",
+            "map", "nopast", "lightreply", "answer"] as Array;
         for (var i = 0; i < n; i++) { q.add("map"); }
         return q;
     }
 
     // The upload of a linked job up to its history request, then the steps given.
     private function phoneUpload(steps as Array) as Array {
-        var q = ["noactive", "oneupload", "linkjob", "ctl", "pump", "reply1", "answer", "map"] as Array;
+        var q = ["noactive", "oneupload", "linkjob", "ctl", "pump", "lightreply", "answer", "map"] as Array;
         q.addAll(steps);
         return q;
     }
@@ -459,7 +505,8 @@ class Probe {
         45 => "upload_history -> upload_start null", 46 => "true", 47 => "60 sets", 48 => "60 to send",
         49 => "30 rows", 50 => "confirmed", 51 => "marked", 52 => "null null", 53 => "null null",
         54 => "null null", 55 => "upload_sets null", 56 => "null null", 57 => "sync_next null",
-        58 => "upload_start null"
+        58 => "upload_start null", 59 => "12 looks", 60 => "reduced 3",
+        61 => "5 laps false"
     } as Dictionary<Number, String>;
 
     // From onStop: leaving is not a crash.
@@ -593,9 +640,9 @@ class Probe {
         var list = [] as Array;
         for (var i = 0; i < EX; i++) {
             var rows = [] as Array;
-            for (var s = 0; s < SETS; s++) { rows.add(Seed.apiSet("set-h" + i + "x" + s, s)); }
+            for (var s = 0; s < SETS; s++) { rows.add(probeSet("set-h" + i + "x" + s, s)); }
             var wu = [] as Array;
-            for (var w = 0; w < WU; w++) { wu.add(Seed.apiSet("set-w" + i + "x" + w, w)); }
+            for (var w = 0; w < WU; w++) { wu.add(probeSet("set-w" + i + "x" + w, w)); }
             list.add({"entryId" => "entry" + i, "exerciseId" => "exercise_barbell_" + i,
                 "equipment" => "barbell", "name" => "Bent Over Barbell Row Wide " + i,
                 "superset" => null, "warmupSets" => wu, "sets" => rows});
@@ -606,16 +653,29 @@ class Probe {
             "startTime" => 1790752141000l, "entries" => list}}};
     }
 
+    private function probeSet(id as String, index as Number) as Dictionary {
+        var set = Seed.apiSet(id, index);
+        if (_light) { Catalog.dropUnused(set); }
+        return set;
+    }
+
     private function drop(domain as String) as Void {
         Application.Storage.deleteValue(domain + ".a");
         Application.Storage.deleteValue(domain + ".b");
     }
 
     // Newest generation of a stored pair, as is.
+    // One generation in memory at a time: a full workout twice does not fit on a fr255s.
     private function raw(domain as String) as Dictionary? {
         var a = Application.Storage.getValue(domain + ".a") as Dictionary?;
+        var rev = a == null ? -1 : a["rev"] as Number;
+        a = null;
         var b = Application.Storage.getValue(domain + ".b") as Dictionary?;
-        return a == null ? b : (b == null || (a["rev"] as Number) > (b["rev"] as Number) ? a : b);
+        if (b != null && (b["rev"] as Number) >= rev) {
+            return b;
+        }
+        b = null;
+        return Application.Storage.getValue(domain + ".a") as Dictionary?;
     }
 
     private function put(domain as String, record as Dictionary?) as Void {
@@ -637,6 +697,84 @@ class Probe {
         return ids;
     }
 
+    private function isMergeStep(code as String) as Boolean {
+        return ["liveday", "livestart", "liverecorded", "liveother", "livereduce", "livepart",
+            "livemerge"].indexOf(code) >= 0;
+    }
+
+    // Apart from run: its locals would deepen the stack of every other step.
+    private function mergeStep(code as String) as String {
+        if (code.equals("liveday")) {
+            _reply = wideDay(true);
+            _routine = Catalog.projectChecked(_reply, 1, 1);
+            _reply = null;
+            return _routine == null ? "none " + Catalog.lastProblem : "projected";
+        }
+        if (code.equals("livestart")) {
+            var session = Catalog.createSession((_routine as Dictionary)["id"] as String,
+                "session-1", 1, 1790752141, null,
+                {"routines" => [_routine]}) as Dictionary;
+            _routine = null;
+            var exercises = session["exercises"] as Array;
+            var count = 0;
+            for (var e = 0; e < exercises.size(); e++) {
+                var lists = [exercises[e]["slots"], exercises[e]["warmupSlots"]];
+                for (var l = 0; l < 2; l++) {
+                    var slots = lists[l] as Array;
+                    for (var i = 0; i < slots.size(); i++) {
+                        count++;
+                        slots[i]["completed"] = {"slot" => l * Model.WARMUP_BASE + i,
+                            "sequence" => count, "completedAt" => 1790752200,
+                            "updatedAt" => 1790752200, "load100" => 6000, "reps" => 10,
+                            "durationSec" => null};
+                    }
+                }
+            }
+            session["nextSetSequence"] = count + 1;
+            _session = session;
+            return count + " sets";
+        }
+        if (code.equals("liverecorded")) {
+            var session = _session as Dictionary;
+            var record = LiveLogic.open(session, wideDay(true), Liftosaur.LIVE_OPEN) as Dictionary;
+            var texts = {};
+            var keys = (record["sets"] as Dictionary).keys();
+            for (var i = 0; i < keys.size(); i++) { texts[keys[i]] = "10|6000|||"; }
+            _live = LiveLogic.confirm(record, texts);
+            return keys.size() + " sets";
+        }
+        if (code.equals("liveother")) {
+            // Without the "loading" blocks: with them the probe itself runs out of memory on the
+            // FR255s, and reducing them costs no bytecodes.
+            var other = wideDay(true);
+            var list = ((other["data"] as Dictionary)["workout"] as Dictionary)["entries"] as Array;
+            for (var i = 0; i < list.size(); i++) {
+                var rows = [] as Array;
+                rows.addAll(list[i]["sets"] as Array);
+                rows.addAll(list[i]["warmupSets"] as Array);
+                for (var s = 0; s < rows.size(); s++) {
+                    rows[s]["completed"] = {"reps" => 9, "weight" => "62.5kg", "rpe" => 8.5};
+                }
+            }
+            _reply = other;
+            return "";
+        }
+        if (code.equals("livereduce")) {
+            _looks = LiveMerge.reduce(_reply, _live as Dictionary) as Array;
+            return _looks.size() + " looks";
+        }
+        if (code.equals("livepart")) {
+            LiveMerge.reducePart(_reply as Dictionary, _looks, 0, LiveMerge.REDUCE_PART);
+            return "reduced " + (_looks[0] as Array)[2].size();
+        }
+        if (code.equals("livemerge")) {
+            var result = LiveMerge.merge(_session as Dictionary, _live as Dictionary,
+                _looks.slice(0, LiveMerge.PART), {}, 1790752400, null) as Dictionary;
+            return (result["laps"] as Array).size() + " laps " + result["notShown"];
+        }
+        return "";
+    }
+
     private function run(code as String) as String {
         if (code.equals("nothing")) { return ""; }
         if (code.equals("noactive")) {
@@ -649,6 +787,14 @@ class Probe {
         }
         if (code.equals("reply")) { _reply = reply(_d); return ""; }
         if (code.equals("reply1")) { _reply = reply(1); return ""; }
+        // For the live steps: the 60 KB floor drops a reply with the "loading" blocks of this size
+        // on a FR255s, and reading them costs no bytecodes.
+        if (code.equals("lightreply")) {
+            _light = true;
+            _reply = reply(1);
+            _light = false;
+            return "";
+        }
         if (code.equals("replydone")) {
             // The answer to /workout/sets: every set comes back with its completed values.
             var whole = reply(1);
@@ -820,6 +966,7 @@ class Probe {
             if (!c.hasPendingFinalization()) { return "nothing pending"; }
             return "advanced " + c.advanceFinalization() + " " + c.errorMessage() + " pending " + c.hasPendingFinalization();
         }
+        if (isMergeStep(code)) { return mergeStep(code); }
         var store = new Store();
         if (code.equals("livecheck")) { return Model.validLiftosaurWorkout(_reply).toString(); }
         if (code.equals("liveopen")) {

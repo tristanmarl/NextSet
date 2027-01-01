@@ -31,6 +31,11 @@ class NextSetApp extends Application.AppBase {
     public var focusHintSeen as Boolean = false;
     // Transient "Set 2 · 65 kg × 8" confirmation (in memory, ~2 s).
     public var confirmText as String? = null;
+    // The last key (System.getTimer) and what the phone changed, for the workout screens.
+    public var keyAt as Number? = null;
+    private var _phoneText as String? = null;
+    private var _phoneIds as Array? = null;
+    private var _phoneUntil as Number = 0;
     private var _confirmUntil as Number? = null;
     private var _tickCount as Number = 0;
     // System.getTimer() time when the second buzz of the superset cue is due (null = none).
@@ -98,6 +103,7 @@ class NextSetApp extends Application.AppBase {
         }
         var controller = controller();
         controller.flushDraft();
+        controller.stopLive();
         Breadcrumb.leave();
         if (_startPending) {
             startTimerOnce().stop();
@@ -304,6 +310,30 @@ class NextSetApp extends Application.AppBase {
         Navigator.home();
     }
 
+    // "Changed on phone" and the like in the bottom row for 4 s; ids: only over these exercises.
+    public function phoneNote(text as String, ids as Array?) as Void {
+        _phoneText = text;
+        _phoneIds = ids;
+        _phoneUntil = System.getTimer() + 4000;
+        WatchUi.requestUpdate();
+    }
+
+    // The note over the screen that shows this exercise, null for none.
+    public function phoneText(entryId as String) as String? {
+        if (_phoneText == null || LiftosaurLogic.isDue(_phoneUntil, System.getTimer()) ||
+            (_phoneIds != null && (_phoneIds as Array).indexOf(entryId) < 0)) {
+            return null;
+        }
+        return _phoneText;
+    }
+
+    // Since Connect IQ 4.2: the app is in front again.
+    public function onActive(state as Dictionary?) as Void {
+        if (_controller != null && controller().isWorkoutRunning()) {
+            controller().liftosaurSync().live().lookSoon();
+        }
+    }
+
     public function showConfirmation(text as String) as Void {
         confirmText = text;
         _confirmUntil = System.getTimer() + 2000;
@@ -379,6 +409,10 @@ class NextSetApp extends Application.AppBase {
         var confirming = confirmText != null;
         if (confirming && LiftosaurLogic.isDue(_confirmUntil, System.getTimer())) {
             confirmText = null;
+        }
+        if (_phoneText != null && LiftosaurLogic.isDue(_phoneUntil, System.getTimer())) {
+            _phoneText = null;
+            WatchUi.requestUpdate();
         }
         var checkpointDue = controller().checkpointDue(Time.now().value());
         var vibrate = controller().onTick(Time.now().value(), !_suppressFirstAlert);

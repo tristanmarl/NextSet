@@ -454,3 +454,87 @@ describe("4 of a random run: as with nothing going wrong", () => {
     expect(run(...second)).toBe(false);
   });
 });
+
+describe("receive: the watch takes over from the phone", () => {
+  const ids = ["wu", "s1a", "s1b"];
+  const withIds = (state: State) => {
+    const [entry] = state.records[0].entries;
+    entry.warmups[0].id = ids[0];
+    entry.sets[0].id = ids[1];
+    entry.sets[1].id = ids[2];
+  };
+  const op = (index: number, set: LiftSet, gone = false, step = 9) => ({
+    week: 1, day: 1, entryId: "squat_barbell", warmup: false, index, id: ids[index + 1], step, gone, set,
+  });
+  // The phone acts at step 9, after the watch's three sets; then the watch takes it over.
+  const change = (more: object = {}) =>
+    line("phonechange", { session: "s1", view: "Exercise", sinceKey: 5000, timed: false, t: 90000, ...more });
+  const lines = (history: (l: string[]) => string[] = (l) => l, more: object = {}) => (l: string[]) => {
+    const marked = l.map((x) => (x.startsWith("@logged") ? x.replace('"slot":', '"sid":null,"slot":') : x));
+    return history([...marked.slice(0, 10), line("step", { i: 9 }), change(more), ...marked.slice(10)]);
+  };
+  const slot1 = (x: string) => x.startsWith("@set") && x.includes('"slot":1,');
+  const reps = (n: number) => (l: string[]) => l.map((x) => (slot1(x) ? x.replace('"reps":5', '"reps":' + n) : x));
+  const noSet = (l: string[]) => l.filter((x) => !slot1(x));
+  const expected: Expect = { ...good, receive: true };
+  const run = (state: (s: State) => void, l = lines(), e = expected) =>
+    failing({ lines: l, state: (s) => (withIds(s), state(s)), expect: e, recording: false });
+  const corrected = (s: State) => {
+    s.phoneSets = [op(1, lifted(3))];
+    sets(s)[1] = { ...lifted(3), id: "s1b" };
+  };
+  const removed = (s: State) => {
+    s.phoneSets = [op(1, lifted(5), true)];
+    sets(s).pop();
+  };
+
+  test("a correction both sides have", () => expect(run(corrected, lines(reps(3)))).toEqual([]));
+  test("a correction the watch's history missed", () => expect(run(corrected)).toEqual(["3"]));
+  test("the watch's value over the correction", () =>
+    expect(run((s) => (s.phoneSets = [op(1, lifted(3))]))).toEqual(["1"]));
+  test("a removed set is gone on both", () => expect(run(removed, lines(noSet))).toEqual([]));
+  test("a removed set still in the watch's history", () => expect(run(removed)).toEqual(["3"]));
+  test("a removed set still in Liftosaur", () =>
+    expect(run((s) => (s.phoneSets = [op(1, lifted(5), true)]))).toEqual(["1", "2"]));
+  test("the watch logs it again: its word is the last", () =>
+    expect(run((s) => (s.phoneSets = [op(1, lifted(5), true, 2)]), lines((l) => [line("step", { i: 2 }), ...l]))).toEqual([]));
+  test("sets are told apart by id once they have moved", () => {
+    // The first working set removed: the second is at position 0 in Liftosaur, slot 1 on the watch.
+    const moved = (s: State) => {
+      s.phoneSets = [op(0, lifted(5), true)];
+      sets(s).shift();
+    };
+    const history = (l: string[]) =>
+      l.filter((x) => !(x.startsWith("@set") && x.includes('"slot":0,')))
+        .map((x) => (slot1(x) ? x.replace('"slot":1,', '"sid":"s1b","slot":0,') : x));
+    const stamped = (l: string[]) => [...l, line("sid", { session: "s1", entry: "e1", slot: 1, warmup: false, sid: "s1b" })];
+    expect(run(moved, (l) => stamped(lines(history)(l)))).toEqual([]);
+  });
+  test("a typed value counts for a set logged after it", () => {
+    const typedSet = (s: State) => {
+      s.phoneTyped = [{ week: 1, day: 1, entryId: "squat_barbell", warmup: false, index: 1, id: "s1b", step: 1, reps: 3, weight: null }];
+      sets(s)[1] = { ...lifted(3), id: "s1b" };
+    };
+    const early = (l: string[]) => [line("step", { i: 1 }), ...lines(reps(3))(l)];
+    expect(run(typedSet, early)).toEqual([]);
+    expect(run((s) => (typedSet(s), (sets(s)[1] = { ...lifted(5), id: "s1b" })), (l) => [line("step", { i: 1 }), ...lines()(l)])).toEqual(["1"]);
+  });
+  test("nothing under the thumb", () => {
+    for (const more of [{ view: "SetEdit" }, { view: "Question" }, { sinceKey: 300 }, { timed: true }]) {
+      expect(run(corrected, lines(reps(3), more))).toEqual(["9"]);
+    }
+  });
+  test("no change seen at all", () => {
+    const none = (l: string[]) => lines()(l).filter((x) => !x.startsWith("@phonechange"));
+    expect(run(() => {}, none)).toEqual(["9"]);
+  });
+  test("no merge near an alert", () => {
+    const buzzed = (l: string[]) => [...lines(reps(3))(l), line("request", { t: 1, active: true }), line("buzz", { t: 91000 })];
+    expect(run(corrected, buzzed, { ...expected, live: true })).toEqual(["5"]);
+  });
+  test("a random run with a phone: one workout per workout saved", () => {
+    const saved: Expect = { receive: true, saved: true };
+    expect(run(() => {}, lines(), saved)).toEqual([]);
+    expect(run((s) => s.records.push({ ...s.records[0], id: 5, entries: [] }), lines(), saved)).toEqual(["4"]);
+  });
+});

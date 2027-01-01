@@ -25,6 +25,7 @@
     <string id="SettingLive">Live workout</string>
     <string id="LiveOff">Off</string>
     <string id="LiveSend">Send sets</string>
+    <string id="LiveReceive">Send and receive</string>
     <string id="StepKg50">0.5 kg</string>
     <string id="StepKg100">1 kg</string>
     <string id="StepKg125">1.25 kg</string>

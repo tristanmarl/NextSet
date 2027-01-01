@@ -1,4 +1,5 @@
 import Toybox.Lang;
+import Toybox.System;
 import Toybox.WatchUi;
 
 // Base of the key-only delegates (review, discard and other destructive confirmations). Actions
@@ -33,6 +34,8 @@ class KeyDelegate extends WatchUi.InputDelegate {
         if (edge && !(_anyPressType && pressKey)) {
             return true;
         }
+        // A change of the phone is not applied right under the thumb (LiveLink).
+        getApp().keyAt = System.getTimer();
         if (key == WatchUi.KEY_ENTER) {
             return onStartKey();
         } else if (key == WatchUi.KEY_ESC) {

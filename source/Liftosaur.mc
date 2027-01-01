@@ -25,6 +25,11 @@ module Liftosaur {
     const LIVE_DELETED = "deleted";
     // In place of a set's confirmed text: sent, without an answer that could be read.
     const LIVE_UNKNOWN = "unknown";
+    // In place of a set's confirmed text: added on the watch, Liftosaur does not have it. Sent
+    // with "append" once logged.
+    const LIVE_NEW = "new";
+    // In place of a set's confirmed text: logged on the watch, gone in Liftosaur. Not sent.
+    const LIVE_GONE = "gone";
 
     // History upload status (besides STATE_DONE).
     const STATUS_SKIPPED = "skipped";
@@ -60,6 +65,8 @@ module Liftosaur {
     const REQ_LIVE_START = "live_start";
     const REQ_LIVE_CURRENT = "live_current";
     const REQ_LIVE_SETS = "live_sets";
+    // A look at the open workout, for what the phone changed.
+    const REQ_LIVE_LOOK = "live_look";
     const REQ_LIVE_DISCARD = "live_discard";
     // After the phone ended the workout: finished or deleted there.
     const REQ_LIVE_ENDED = "live_ended";

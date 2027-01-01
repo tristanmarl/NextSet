@@ -360,6 +360,8 @@ module SessionLogic {
             var following = copyDictionary(slots[i] as Dictionary);
             var draft = copyDictionary(following["draft"] as Dictionary);
             draft["load100"] = load100;
+            // A carried weight is not the lifter's own for that set.
+            draft.remove("ownLoad");
             following["draft"] = draft;
             slots[i] = following;
         }
@@ -395,6 +397,7 @@ module SessionLogic {
             completed["durationSource"] = "manual";
         }
         completed["updatedAt"] = now;
+        completed.remove("phone");
         applyActual(changedExercise, slot, actual);
         slot["completed"] = completed;
         if (loadChanged && slotIndex < Model.WARMUP_BASE) {
@@ -440,6 +443,10 @@ module SessionLogic {
         var slot = state["slot"] as Dictionary;
         var draft = slot["draft"] as Dictionary;
         draft[field] = value;
+        // With ids, a merge has to tell this from the plan's value and a carried weight.
+        if (slot.hasKey("sid")) {
+            markDraft(draft, field);
+        }
         if (Model.sameString(field, "load100") && slotIndex < Model.WARMUP_BASE) {
             // Entered (0 included: "no added weight").
             changedExercise.remove("askLoad");
@@ -453,6 +460,21 @@ module SessionLogic {
         return state["session"] as Dictionary;
     }
 
+    // On a session updateDraft just made: the lifter's value, not the plan's or a carried one.
+    function markOwn(session as Dictionary, entryId as String, slotIndex as Number,
+                     field as String) as Void {
+        var exercise = (session["exercises"] as Array)[exerciseIndex(session, entryId)] as Dictionary;
+        markDraft((Model.slotAt(exercise, slotIndex) as Dictionary)["draft"] as Dictionary, field);
+    }
+
+    function markDraft(draft as Dictionary, field as String) as Void {
+        if (Model.sameString(field, "load100")) {
+            draft["ownLoad"] = true;
+        } else if (Model.sameString(field, "reps")) {
+            draft["ownReps"] = true;
+        }
+    }
+
     // Whether a working set can be added to the exercise (per-exercise and per-workout limits).
     function canAddSet(session as Dictionary, entryId as String) as Boolean {
         var index = exerciseIndex(session, entryId);
@@ -461,6 +483,26 @@ module SessionLogic {
         }
         var count = ((session["exercises"] as Array)[index] as Dictionary)["slots"].size();
         return count > 0 && count < Model.MAX_SETS;
+    }
+
+    // An id no set of the session has, seeded as LiveLogic.setId seeds it.
+    function newSetId(session as Dictionary, entryId as String, number as Number) as String {
+        var used = {};
+        var exercises = session["exercises"] as Array;
+        for (var e = 0; e < exercises.size(); e++) {
+            var lists = [exercises[e]["slots"], exercises[e]["warmupSlots"]];
+            for (var l = 0; l < lists.size(); l++) {
+                var slots = lists[l];
+                for (var s = 0; slots instanceof Array && s < (slots as Array).size(); s++) {
+                    var id = (slots as Array)[s]["sid"];
+                    if (id != null) {
+                        used[id] = true;
+                    }
+                }
+            }
+        }
+        return UploadLogic.appendIdFor((session["id"] as String) + "-" + entryId + "-" +
+            number.toString(), used);
     }
 
     function addSet(session as Dictionary, entryId as String) as Dictionary? {
@@ -480,7 +522,12 @@ module SessionLogic {
             draft["durationEdited"] = false;
             draft["targetAlertConsumed"] = false;
         }
+        draft.remove("ownLoad");
+        draft.remove("ownReps");
         var newSlot = {};
+        if ((sourceSlots[sourceSlots.size() - 1] as Dictionary).hasKey("sid")) {
+            newSlot["sid"] = newSetId(session, entryId, sourceSlots.size() + 1);
+        }
         newSlot["draft"] = draft;
         newSlot["completed"] = null;
         slots.add(newSlot);

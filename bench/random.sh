@@ -49,8 +49,11 @@ command -v caffeinate > /dev/null && caffeinate -i -w $$ &
 
 say() { echo "$1" | tee -a "$dir/summary.txt"; }
 watch() { echo "${watches[$(($1 % ${#watches[@]}))]}"; }
-# Every fourth seed with the live workout on (4 and the three watches have no common divisor).
-name() { if (($1 % 4 == 0)); then echo "random-$1-live"; else echo "random-$1"; fi; }
+# Every fourth seed with the live workout on, every second of those with the watch taking over phone
+# changes (8 and the three watches have no common divisor).
+name() {
+    if (($1 % 8 == 0)); then echo "random-$1-sync"; elif (($1 % 4 == 0)); then echo "random-$1-live"; else echo "random-$1"; fi
+}
 # The ids of the checks that failed, from what run.sh printed for one seed.
 checks() { sed -n 's/^  check \([^:]*\):.*/\1/p' | sort -u | tr '\n' ' '; }
 
@@ -75,7 +78,8 @@ shrink() {
     local left size at tries=0 part candidate
     without=""
     left=($(bun -e 'const { randomScenario } = await import("./bench/server/random.ts");
-        console.log(randomScenario(Number(process.argv[1])).optional.join(" "))' "$1"))
+        const [seed, name] = process.argv.slice(1);
+        console.log(randomScenario(Number(seed), name.endsWith("-sync")).optional.join(" "))' "$1" "$(name "$1")"))
     optional=${#left[@]}
     size=$(((${#left[@]} + 1) / 2))
     while [ "$size" -ge 1 ]; do
@@ -101,13 +105,13 @@ shrink() {
     rm -f "$dir/seed-$1".try.*
     needed=${#left[@]}
     bun -e 'const { randomScenario } = await import("./bench/server/random.ts");
-        const [seed, without] = process.argv.slice(1);
-        const { steps, world } = randomScenario(Number(seed));
+        const [seed, without, name] = process.argv.slice(1);
+        const { steps, world } = randomScenario(Number(seed), name.endsWith("-sync"));
         const left = new Set(without.split(",").filter(Boolean).map(Number));
         console.log("unit " + world.unit + "\n\n" + world.text + "\n");
         console.log("--without " + without + "\n");
         steps.forEach((step, i) => left.has(i) || console.log(i + " " + JSON.stringify(step)));' \
-        "$1" "$without" > "$dir/seed-$1.steps.txt"
+        "$1" "$without" "$(name "$1")" > "$dir/seed-$1.steps.txt"
 }
 
 # failure <seed> <first result>

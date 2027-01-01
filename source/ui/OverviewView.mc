@@ -28,6 +28,10 @@ class OverviewView extends WatchUi.View {
 
     public function onShow() as Void {
         getApp().overviewShown = true;
+        var controller = getApp().controller();
+        if (controller.isWorkoutRunning()) {
+            controller.liftosaurSync().live().lookSoon();
+        }
     }
 
     public function onHide() as Void {
@@ -88,7 +92,12 @@ class OverviewView extends WatchUi.View {
                 (nextSlot >= Model.WARMUP_BASE ? "Warmup " : "") + UiFormat.draftLine(focused, nextSlot),
                 Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         }
-        UiFormat.drawHrRow(dc, h * 79 / 100, _message);
+        var note = _message == null ? getApp().phoneText(focused["entryId"] as String) : null;
+        if (note == null) {
+            UiFormat.drawHrRow(dc, h * 79 / 100, _message);
+        } else {
+            UiFormat.drawNote(dc, h * 79 / 100, note as String);
+        }
         Icons.startMarker(dc, "play");
         Icons.backMarker(dc);
         Icons.browseMarkers(dc);

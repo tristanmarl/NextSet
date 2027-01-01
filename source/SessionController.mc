@@ -1067,6 +1067,39 @@ class SessionController {
     }
 
     private function commit(candidate as Dictionary) as Boolean {
+        if (!write(candidate)) {
+            return false;
+        }
+        _sync.live().committed();
+        return true;
+    }
+
+    // What a reply of the live workout changed: no commit of the lifter's, so the link sees no
+    // quiet time in it.
+    public function commitMerged(candidate as Dictionary) as Boolean {
+        if (!write(candidate)) {
+            return false;
+        }
+        WatchUi.requestUpdate();
+        return true;
+    }
+
+    // A FIT lap for a set the phone logged, corrected or took back.
+    public function recordLap(payload as Dictionary) as Void {
+        _recorder.recordSet(payload);
+    }
+
+    public function stopLive() as Void {
+        _sync.live().stopping();
+    }
+
+    // The config a swapped exercise is built with.
+    public function liveConfig() as Dictionary? {
+        var config = readConfig();
+        return config == null ? null : withPrefs(config as Dictionary);
+    }
+
+    private function write(candidate as Dictionary) as Boolean {
         if (candidate["lastCheckpointAt"] instanceof Number) {
             candidate["lastCheckpointAt"] = Time.now().value();
         }
@@ -1085,7 +1118,6 @@ class SessionController {
         _draftTimer.stop();
         _session = candidate;
         _errorCode = Err.NONE;
-        _sync.live().committed();
         return true;
     }
 
@@ -1557,6 +1589,10 @@ class SessionController {
         var candidate = SessionLogic.updateDraft(_session as Dictionary, entryId, slot, field, value);
         if (candidate == null) {
             return false;
+        }
+        // Edits before Liftosaur's ids are known count as the lifter's own too.
+        if (Prefs.liveSync() == 2) {
+            SessionLogic.markOwn(candidate as Dictionary, entryId, slot, field);
         }
         // UP/DOWN edits stay in memory; any later commit includes them, else the timer saves them.
         _session = candidate;

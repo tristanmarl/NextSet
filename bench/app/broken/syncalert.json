@@ -1,0 +1,17 @@
+{
+    "about": "A reply is taken over without waiting out the alerts: a phone change is merged right before or after one. Check 5 must fail.",
+    "scenario": "sync-editor",
+    "check": "5",
+    "patches": [
+        {
+            "file": "LiveLink.mc",
+            "old": "        var wait = quiet(now);\n        wait = _purpose == null && _retryAt",
+            "new": "        var wait = _purpose == null ? quiet(now) : 0;\n        wait = _purpose == null && _retryAt"
+        },
+        {
+            "file": "LiveLink.mc",
+            "old": "        var delay = receive.step(_record as Dictionary, ready, quiet(now));\n",
+            "new": "        var delay = receive.step(_record as Dictionary, ready, 0);\n"
+        }
+    ]
+}

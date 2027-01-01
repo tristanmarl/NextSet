@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { PhoneSet } from "./judge";
-import { compareOpen, type Logged } from "./live";
+import { compareAll, compareOpen, type Logged } from "./live";
 
 const set = (reps?: number, weight = "60kg", rpe: number | null = null) => ({
   completed: reps == null ? null : { reps, weight, rpe },
@@ -32,4 +32,24 @@ test("the phone's sets, an untouched workout, none", () => {
   expect(compareOpen(workout(set(), set(5)), "untouched", [ticked])).toContain("warmup 1 is done");
   expect(compareOpen(null, "none", [])).toBeNull();
   expect(compareOpen(workout(), "none", [])).toBe("a workout is open");
+});
+
+test("a set the phone touched is found by its id after it moved", () => {
+  const moved = { ...ticked, id: "abc", index: 5 };
+  expect(compareOpen(workout(set(5, "60kg", 8), { ...set(5), setId: "abc" }), watch, [moved])).toBeNull();
+});
+
+test("agrees: done sets and the number of sets", () => {
+  const both = { ...watch, counts: [[1, 2]] as [number, number][] };
+  expect(compareAll(workout(set(5, "60kg", 8), set()), both)).toBeNull();
+  expect(compareAll(workout(set(5, "60kg", 8), set(5)), both)).toContain("done in Liftosaur");
+  expect(compareAll(workout(set(5, "60kg", 8), set(), set()), both)).toContain("sets per exercise");
+});
+
+test("a timed set: the watch holds no weight for it", () => {
+  const held: Logged = { day: 1, sets: [[[100, 5, "30kg", null], [0, null, null, null]]], counts: [[1, 1]] };
+  expect(compareOpen(workout(set(1, "20kg")), held, [])).toBeNull();
+  expect(compareAll(workout(set(1, "20kg")), held)).toBeNull();
+  // Any other set's weight still counts.
+  expect(compareOpen(workout(set(5, "20kg")), { day: 1, sets: [[[100, 5, "30kg", null], [0, 5, null, null]]] }, [])).toContain("set 1");
 });

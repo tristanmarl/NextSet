@@ -398,4 +398,31 @@ Bench Press / 2x8 / 40kg / warmup: none / progress: custom() {~ if (completedRep
     same((await w.api("DELETE", "/workout/current", { startTime: a.startTime })).status, 200, "with body");
     same((await w.api("DELETE", "/workout/current", { startTime: a.startTime })).code, "no_active_workout", "again");
   }],
+
+  ["set ids: the phone's own, an appended one as sent, stable after an edited target and an added warmup", async () => {
+    const w = await world();
+    const a = await watch(w);
+    await w.sync();
+    const phone = w.phoneState().entries[0];
+    same(ids({ entries: a.entries }, 0), phone.sets.map((s: any) => s.id), "ids on the phone");
+    await a.post([{ entryId: a.entries[0].entryId, setId: "kdmwpa", append: true, completed: { reps: 5, weight: "60kg" } }]);
+    await w.phone("target", [0, 1, 6, 55]);
+    await w.phone("addwarmup", [0]);
+    const after = await a.current();
+    same(ids(after, 0), [...ids({ entries: a.entries }, 0), "kdmwpa"], "set ids");
+    same([after.entries[0].sets[1].reps, after.entries[0].sets[1].weight], [6, "55kg"], "new target");
+    same(after.entries[0].warmupSets.length, 2, "warmups");
+    await a.finish();
+    const [record] = await records(w);
+    same(record.entries[0].sets.map((s) => s.id), ids(after, 0), "ids in the history");
+  }],
+
+  ["an AMRAP set and an asked weight are refused without the value", async () => {
+    const w = await world();
+    for (const [line, missing] of [["Squat / 1x5+ / 60kg", { weight: "60kg" }], ["Squat / 1x5 / 60kg+", { reps: 5 }]] as const) {
+      const a = await watch(w, await program(w, line, line + " / warmup: none"));
+      same((await a.post([{ setId: a.id(0, 0), completed: missing }])).code, "missing_set_input", line);
+      same((await w.api("DELETE", "/workout/current", { startTime: a.startTime })).status, 200, "delete");
+    }
+  }],
 ];

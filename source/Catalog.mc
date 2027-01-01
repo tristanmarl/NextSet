@@ -62,6 +62,156 @@ module Catalog {
         set.remove("originalWeight");
     }
 
+    // Takes the fields nothing reads out of a reply entry and returns its working sets.
+    function stripEntry(source as Dictionary) as Array {
+        source.remove("imageUrl");
+        source.remove("description");
+        var sourceSets = source["sets"] as Array;
+        var sets = [];
+        for (var s = 0; s < sourceSets.size(); s++) {
+            dropUnused(sourceSets[s] as Dictionary);
+            if ((sourceSets[s] as Dictionary)["isWarmup"] != true) {
+                sets.add(sourceSets[s]);
+            }
+        }
+        var sourceWarmups = source["warmupSets"];
+        if (sourceWarmups instanceof Array) {
+            for (var w = 0; w < (sourceWarmups as Array).size(); w++) {
+                dropUnused((sourceWarmups as Array)[w] as Dictionary);
+            }
+        }
+        return sets;
+    }
+
+    // The routine entry of one reply entry; sets are its working sets (stripEntry, not empty),
+    // number its place in the routine. null when it cannot be run (the reason is in lastProblem).
+    function projectEntry(workout as Dictionary, source as Dictionary, sets as Array,
+                          sourceEntries as Array, number as Number) as Dictionary? {
+        var sourceWarmups = source["warmupSets"];
+        if (sets.size() > Model.MAX_SETS) {
+            return reject(workout, source, sets.size().toString() + " sets (max " +
+                Model.MAX_SETS.toString() + ")");
+        }
+        var firstSet = sets[0] as Dictionary;
+        var timed = Model.timedSet(firstSet);
+        // kg or lb as Liftosaur sends it; one exercise never mixes units. A set without a
+        // weight (null) is a bodyweight set: load 0, no unit of its own, so it mixes with
+        // weighted sets (they decide the unit and the exercise is then a weight exercise).
+        var unit = null;
+        var bodyweight = true;
+        var noWeight = true;
+        var isUnilateral = false;
+        for (var s = 0; s < sets.size(); s++) {
+            var sourceSet = sets[s] as Dictionary;
+            var setUnit = Model.weightUnit(sourceSet["weight"]);
+            var unitMix = unit != null && setUnit != null && !Model.sameString(setUnit, unit);
+            if (Model.timedSet(sourceSet) != timed || unitMix) {
+                return reject(workout, source, Model.timedSet(sourceSet) != timed ?
+                    "mixes timed and normal sets" : "mixes kg and lb");
+            }
+            unit = unit == null ? setUnit : unit;
+            isUnilateral = isUnilateral || sourceSet["isUnilateral"] == true;
+            if (Model.planLoad100(sourceSet["weight"]) != 0) {
+                bodyweight = false;
+            }
+            if (sourceSet["weight"] != null) {
+                noWeight = false;
+            }
+        }
+        // Equipment but no weight anywhere in the plan (`Triceps Dip, Leverage Machine /
+        // 2x12`): a weight exercise whose load the lifter enters (askLoad), not bodyweight.
+        // An explicit "0kg" is a weight the program gave and stays bodyweight.
+        var askLoad = !timed && noWeight && usesEquipment(source["equipment"]);
+        if (askLoad) {
+            unit = askLoadUnit(source, sourceEntries);
+        }
+        var type = timed ? "timed" : (bodyweight && !askLoad ? "bodyweight" : "weight");
+        var equipment = source["equipment"] instanceof String ?
+            source["equipment"] as String : "";
+        var liftId = source["exerciseId"] instanceof String ?
+            source["exerciseId"] as String : source["entryId"] as String;
+        var exerciseId = liftExerciseId(liftId + "-" + (source["name"] as String), equipment);
+        var targets = [];
+        for (var s = 0; s < sets.size(); s++) {
+            var sourceSet = sets[s] as Dictionary;
+            var reps = sourceSet["reps"] instanceof Number ?
+                sourceSet["reps"] : sourceSet["minReps"];
+            var load100 = Model.planLoad100(sourceSet["weight"]);
+            // A range only when the API gives both bounds; nothing is inferred otherwise.
+            var lowReps = sourceSet["reps"] instanceof Number &&
+                sourceSet["minReps"] instanceof Number &&
+                (sourceSet["minReps"] as Number) < (sourceSet["reps"] as Number) ?
+                sourceSet["minReps"] : null;
+            var rpe = sourceSet["rpe"];
+            var setRest = sourceSet["timer"];
+            targets.add({
+                // Per-set rest and AMRAP ("3+"); both omitted from the cache when absent.
+                "restSec" => Model.inRange(setRest, 0, Model.MAX_REST_SEC, false) ? setRest : null,
+                "amrap" => sourceSet["isAmrap"] == true ? true : null,
+                "reps" => reps,
+                "minReps" => lowReps,
+                "load100" => Model.sameString(type, "weight") ? load100 : null,
+                "durationSec" => timed ? sourceSet["setTimer"] : null,
+                "logRpe" => sourceSet["logRpe"] == true ? true : null,
+                "rpe10" => rpe instanceof Number || rpe instanceof Float || rpe instanceof Double ?
+                    clampRpe10(Math.round((rpe as Numeric) * 10.0).toNumber()) : null
+            });
+        }
+        var warmups = [];
+        if (sourceWarmups instanceof Array) {
+            for (var w = 0; w < (sourceWarmups as Array).size(); w++) {
+                var warmup = (sourceWarmups as Array)[w] as Dictionary;
+                var warmupUnit = Model.weightUnit(warmup["weight"]);
+                if (warmupUnit != null && unit != null && !Model.sameString(warmupUnit, unit) &&
+                    Model.planLoad100(warmup["weight"]) != 0) {
+                    return reject(workout, source, "warmup unit differs");
+                }
+                var warmupReps = warmup["reps"] instanceof Number ?
+                    warmup["reps"] : warmup["minReps"];
+                warmups.add({
+                    "reps" => warmupReps,
+                    "load100" => Model.planLoad100(warmup["weight"]),
+                    "durationSec" => timed ? warmup["setTimer"] : null,
+                    "restSec" => warmup["timer"] instanceof Number ? warmup["timer"] : null
+                });
+            }
+        }
+        if (targets.size() == 0) {
+            return reject(workout, source, "no sets");
+        }
+        var firstTarget = targets[0] as Dictionary;
+        var restSec = firstSet["timer"];
+        var item = {
+            "entryId" => "e" + number.toString(),
+            "liftosaurEntryId" => source["entryId"],
+            "exerciseId" => exerciseId,
+            "name" => source["name"],
+            "equipment" => source["equipment"],
+            "superset" => source["superset"],
+            "unilateral" => isUnilateral,
+            "loadType" => type,
+            "unit" => Model.sameString(type, "weight") ? unit : null,
+            // Automatic step: 2.5 kg or 5 lb (the API has no rounding field).
+            "increment100" => Model.sameString(type, "weight") ?
+                Model.defaultIncrement100(unit) : null,
+            "workingSetCount" => sets.size(),
+            "restSec" => restSec,
+            "defaultRestSec" => restSec,
+            "setTargets" => targets,
+            "warmups" => warmups,
+            "targetRepsMin" => timed ? null : firstTarget["reps"],
+            "targetRepsMax" => timed ? null : firstTarget["reps"],
+            "targetDurationSec" => timed ? firstSet["setTimer"] : null,
+            "prompts" => promptsOf(source["promptedVars"]),
+            "startingLoad100" => Model.sameString(type, "weight") ?
+                Model.planLoad100(firstSet["weight"]) : null
+        };
+        if (askLoad) {
+            item["askLoad"] = true;
+        }
+        return item;
+    }
+
     // Projection of a reply checkReply accepted, in its own sync step. It takes the unused fields
     // out of the reply (dropUnused, and the entry's image and description).
     function projectChecked(reply as Object?, syncSeq as Number, ordinal as Number) as Dictionary? {
@@ -77,22 +227,7 @@ module Catalog {
         dayEmpty = false;
         for (var e = 0; e < sourceEntries.size(); e++) {
             var source = sourceEntries[e] as Dictionary;
-            source.remove("imageUrl");
-            source.remove("description");
-            var sourceSets = source["sets"] as Array;
-            var sets = [];
-            for (var s = 0; s < sourceSets.size(); s++) {
-                dropUnused(sourceSets[s] as Dictionary);
-                if ((sourceSets[s] as Dictionary)["isWarmup"] != true) {
-                    sets.add(sourceSets[s]);
-                }
-            }
-            var sourceWarmups = source["warmupSets"];
-            if (sourceWarmups instanceof Array) {
-                for (var w = 0; w < (sourceWarmups as Array).size(); w++) {
-                    dropUnused((sourceWarmups as Array)[w] as Dictionary);
-                }
-            }
+            var sets = stripEntry(source);
             if (sets.size() == 0) {
                 // Nothing to do for this exercise (Liftosaur shows it empty too): left out.
                 if (leftOut == null) {
@@ -103,126 +238,9 @@ module Catalog {
                 }
                 continue;
             }
-            if (sets.size() > Model.MAX_SETS) {
-                return reject(workout, source, sets.size().toString() + " sets (max " +
-                    Model.MAX_SETS.toString() + ")");
-            }
-            var firstSet = sets[0] as Dictionary;
-            var timed = Model.timedSet(firstSet);
-            // kg or lb as Liftosaur sends it; one exercise never mixes units. A set without a
-            // weight (null) is a bodyweight set: load 0, no unit of its own, so it mixes with
-            // weighted sets (they decide the unit and the exercise is then a weight exercise).
-            var unit = null;
-            var bodyweight = true;
-            var noWeight = true;
-            var isUnilateral = false;
-            for (var s = 0; s < sets.size(); s++) {
-                var sourceSet = sets[s] as Dictionary;
-                var setUnit = Model.weightUnit(sourceSet["weight"]);
-                var unitMix = unit != null && setUnit != null && !Model.sameString(setUnit, unit);
-                if (Model.timedSet(sourceSet) != timed || unitMix) {
-                    return reject(workout, source, Model.timedSet(sourceSet) != timed ?
-                        "mixes timed and normal sets" : "mixes kg and lb");
-                }
-                unit = unit == null ? setUnit : unit;
-                isUnilateral = isUnilateral || sourceSet["isUnilateral"] == true;
-                if (Model.planLoad100(sourceSet["weight"]) != 0) {
-                    bodyweight = false;
-                }
-                if (sourceSet["weight"] != null) {
-                    noWeight = false;
-                }
-            }
-            // Equipment but no weight anywhere in the plan (`Triceps Dip, Leverage Machine /
-            // 2x12`): a weight exercise whose load the lifter enters (askLoad), not bodyweight.
-            // An explicit "0kg" is a weight the program gave and stays bodyweight.
-            var askLoad = !timed && noWeight && usesEquipment(source["equipment"]);
-            if (askLoad) {
-                unit = askLoadUnit(source, sourceEntries);
-            }
-            var type = timed ? "timed" : (bodyweight && !askLoad ? "bodyweight" : "weight");
-            var equipment = source["equipment"] instanceof String ?
-                source["equipment"] as String : "";
-            var liftId = source["exerciseId"] instanceof String ?
-                source["exerciseId"] as String : source["entryId"] as String;
-            var exerciseId = liftExerciseId(liftId + "-" + (source["name"] as String), equipment);
-            var targets = [];
-            for (var s = 0; s < sets.size(); s++) {
-                var sourceSet = sets[s] as Dictionary;
-                var reps = sourceSet["reps"] instanceof Number ?
-                    sourceSet["reps"] : sourceSet["minReps"];
-                var load100 = Model.planLoad100(sourceSet["weight"]);
-                // A range only when the API gives both bounds; nothing is inferred otherwise.
-                var lowReps = sourceSet["reps"] instanceof Number &&
-                    sourceSet["minReps"] instanceof Number &&
-                    (sourceSet["minReps"] as Number) < (sourceSet["reps"] as Number) ?
-                    sourceSet["minReps"] : null;
-                var rpe = sourceSet["rpe"];
-                var setRest = sourceSet["timer"];
-                targets.add({
-                    // Per-set rest and AMRAP ("3+"); both omitted from the cache when absent.
-                    "restSec" => Model.inRange(setRest, 0, Model.MAX_REST_SEC, false) ? setRest : null,
-                    "amrap" => sourceSet["isAmrap"] == true ? true : null,
-                    "reps" => reps,
-                    "minReps" => lowReps,
-                    "load100" => Model.sameString(type, "weight") ? load100 : null,
-                    "durationSec" => timed ? sourceSet["setTimer"] : null,
-                    "logRpe" => sourceSet["logRpe"] == true ? true : null,
-                    "rpe10" => rpe instanceof Number || rpe instanceof Float || rpe instanceof Double ?
-                        clampRpe10(Math.round((rpe as Numeric) * 10.0).toNumber()) : null
-                });
-            }
-            var warmups = [];
-            if (sourceWarmups instanceof Array) {
-                for (var w = 0; w < (sourceWarmups as Array).size(); w++) {
-                    var warmup = (sourceWarmups as Array)[w] as Dictionary;
-                    var warmupUnit = Model.weightUnit(warmup["weight"]);
-                    if (warmupUnit != null && unit != null && !Model.sameString(warmupUnit, unit) &&
-                        Model.planLoad100(warmup["weight"]) != 0) {
-                        return reject(workout, source, "warmup unit differs");
-                    }
-                    var warmupReps = warmup["reps"] instanceof Number ?
-                        warmup["reps"] : warmup["minReps"];
-                    warmups.add({
-                        "reps" => warmupReps,
-                        "load100" => Model.planLoad100(warmup["weight"]),
-                        "durationSec" => timed ? warmup["setTimer"] : null,
-                        "restSec" => warmup["timer"] instanceof Number ? warmup["timer"] : null
-                    });
-                }
-            }
-            if (targets.size() == 0) {
-                return reject(workout, source, "no sets");
-            }
-            var firstTarget = targets[0] as Dictionary;
-            var restSec = firstSet["timer"];
-            var item = {
-                "entryId" => "e" + (entries.size() + 1).toString(),
-                "liftosaurEntryId" => source["entryId"],
-                "exerciseId" => exerciseId,
-                "name" => source["name"],
-                "equipment" => source["equipment"],
-                "superset" => source["superset"],
-                "unilateral" => isUnilateral,
-                "loadType" => type,
-                "unit" => Model.sameString(type, "weight") ? unit : null,
-                // Automatic step: 2.5 kg or 5 lb (the API has no rounding field).
-                "increment100" => Model.sameString(type, "weight") ?
-                    Model.defaultIncrement100(unit) : null,
-                "workingSetCount" => sets.size(),
-                "restSec" => restSec,
-                "defaultRestSec" => restSec,
-                "setTargets" => targets,
-                "warmups" => warmups,
-                "targetRepsMin" => timed ? null : firstTarget["reps"],
-                "targetRepsMax" => timed ? null : firstTarget["reps"],
-                "targetDurationSec" => timed ? firstSet["setTimer"] : null,
-                "prompts" => promptsOf(source["promptedVars"]),
-                "startingLoad100" => Model.sameString(type, "weight") ?
-                    Model.planLoad100(firstSet["weight"]) : null
-            };
-            if (askLoad) {
-                item["askLoad"] = true;
+            var item = projectEntry(workout, source, sets, sourceEntries, entries.size() + 1);
+            if (item == null) {
+                return null;
             }
             entries.add(item);
         }
@@ -421,6 +439,147 @@ module Catalog {
         return slots;
     }
 
+    // An open working set with a plan target's values.
+    function slotFor(target as Dictionary, timed as Boolean) as Dictionary {
+        var slot = {"draft" => {
+                "load100" => target["load100"],
+                "reps" => timed ? null : target["reps"],
+                "durationSec" => target["durationSec"],
+                "durationEdited" => false,
+                "targetAlertConsumed" => false
+            }, "completed" => null};
+        if (Model.inRange(target["restSec"], 0, Model.MAX_REST_SEC, false)) {
+            slot["restSec"] = target["restSec"];
+        }
+        if (target["amrap"] == true) {
+            slot["amrap"] = true;
+        }
+        return slot;
+    }
+
+    // The session exercise's "targetRepsMin", "targetRepsMax" and "targetDurationSec".
+    function targetRanges(targets as Array, timed as Boolean) as Dictionary {
+        var minReps = null;
+        var maxReps = null;
+        var minDuration = null;
+        var maxDuration = null;
+        for (var t = 0; t < targets.size(); t++) {
+            var target = targets[t] as Dictionary;
+            var value = timed ? target["durationSec"] : target["reps"];
+            if (timed) {
+                minDuration = minDuration == null || value < minDuration ? value : minDuration;
+                maxDuration = maxDuration == null || value > maxDuration ? value : maxDuration;
+            } else {
+                var low = target["minReps"] instanceof Number ? target["minReps"] : value;
+                minReps = minReps == null || low < minReps ? low : minReps;
+                maxReps = maxReps == null || value > maxReps ? value : maxReps;
+            }
+        }
+        return {"targetRepsMin" => minReps, "targetRepsMax" => maxReps,
+            "targetDurationSec" => minDuration};
+    }
+
+    // The session exercise of a routine entry; cache holds the last performances, null for none.
+    function sessionExercise(entry as Dictionary, cache as Dictionary?,
+                             config as Dictionary?) as Dictionary {
+        var settings = dictionaryValue(config, "settings");
+        var configuredRest = dictionaryValue(
+            settings instanceof Dictionary ? settings as Dictionary : null,
+            "defaultRestSec"
+        );
+        var defaultRest = Model.inRange(configuredRest, 0, Model.MAX_REST_SEC, false) ?
+            configuredRest as Number : 90;
+        var incrementOverrides = dictionaryValue(config, "incrementOverrides");
+        var type = entry["loadType"] as String;
+        var timed = Model.sameString(type, "timed");
+        var loadable = Model.sameString(type, "weight");
+        var targets = entry["setTargets"] as Array;
+        var count = entry["workingSetCount"] as Number;
+        var rest = Model.inRange(entry["restSec"], 0, Model.MAX_REST_SEC, false) ?
+            entry["restSec"] as Number : defaultRest;
+        var increment = entry["increment100"];
+        // A routine cached before 0.4.2 holds the old 1 kg default; it was never user-set
+        // (overrides live in config), so it becomes the 2.5 kg default.
+        if (loadable && increment == 100 && !Model.sameString(entry["unit"], "lb")) {
+            increment = Model.defaultIncrement100("kg");
+        }
+        // The step chosen in the phone settings, per unit.
+        var step = dictionaryValue(
+            settings instanceof Dictionary ? settings as Dictionary : null,
+            Model.sameString(entry["unit"], "lb") ? "stepLb100" : "stepKg100"
+        );
+        if (loadable && Model.inRange(step, 25, 10000, false) && ((step as Number) % 25) == 0) {
+            increment = step;
+        }
+        var incrementOverride = dictionaryValue(
+            incrementOverrides instanceof Dictionary ? incrementOverrides as Dictionary : null,
+            entry["name"] as String
+        );
+        if (loadable && Model.inRange(incrementOverride, 25, 10000, false) &&
+            ((incrementOverride as Number) % 25) == 0) {
+            increment = incrementOverride;
+        }
+        var slots = [];
+        for (var s = 0; s < count; s++) {
+            // The plan's values: today's targets win over the last logged ones.
+            slots.add(slotFor(targets[s < targets.size() ? s : targets.size() - 1] as Dictionary,
+                timed));
+        }
+        var firstTarget = targets[0] as Dictionary;
+        var ranges = targetRanges(targets, timed);
+        var warmupSlots = warmupSlotsFor(type, entry["warmups"] as Array, firstTarget);
+        var snapshot = {
+            "entryId" => entry["entryId"],
+            "liftosaurEntryId" => entry["liftosaurEntryId"],
+            "liftosaurPlannedSetCount" => count,
+            "exerciseId" => entry["exerciseId"],
+            "name" => entry["name"],
+            "loadType" => type,
+            "loadUnit" => entry["unit"],
+            "equipment" => entry["equipment"],
+            "superset" => entry["superset"],
+            "unilateral" => entry["unilateral"],
+            "weightIncrement100" => increment,
+            "restSec" => rest,
+            "plannedSetCount" => count,
+            "targetRepsMin" => ranges["targetRepsMin"],
+            "targetRepsMax" => ranges["targetRepsMax"],
+            "targetDurationSec" => ranges["targetDurationSec"],
+            "planTargets" => cloneTargets(targets),
+            "warmups" => cloneTargets(entry["warmups"] as Array),
+            "warmupSlots" => warmupSlots,
+            "notes" => entry["notes"],
+            "prompts" => entry["prompts"],
+            "userVars" => defaultUserVars(entry["prompts"]),
+            "closedEarly" => false,
+            "slots" => slots
+        };
+        var cached = cache == null ? null : cache[entry["exerciseId"] as String];
+        var prior = LastPerformance.matchingSets(snapshot,
+            cached instanceof Dictionary ? cached as Dictionary : null);
+        snapshot["last"] = prior == null ? null :
+            LastPerformance.cloneEntry(cached as Dictionary, prior as Array);
+        // Weight not entered in the plan (askLoad): the drafts take the last logged weights
+        // instead of the plan's 0; without any, the set screen asks before the first set.
+        if (entry["askLoad"] == true) {
+            if (prior == null) {
+                snapshot["askLoad"] = true;
+            }
+            var loaded = loadable || Model.sameString(type, "assistance");
+            for (var s = 0; s < count; s++) {
+                var draft = (slots[s] as Dictionary)["draft"] as Dictionary;
+                if (!loaded) {
+                    draft["load100"] = null;
+                } else if (prior != null) {
+                    draft["load100"] = LastPerformance.setFor(prior as Array, s)[1];
+                } else if (!Model.inRange(draft["load100"], 0, Model.MAX_LOAD100, false)) {
+                    draft["load100"] = 0;
+                }
+            }
+        }
+        return snapshot;
+    }
+
     // The routine must be one validRoutine accepted (every stored routine is validated when it
     // is loaded): it is not walked again here.
     function createSession(templateId as String, id as String, sequence as Number,
@@ -432,133 +591,8 @@ module Catalog {
         var plan = routine as Dictionary;
         var sessionExercises = [];
         var entries = plan["entries"] as Array;
-        var settings = dictionaryValue(config, "settings");
-        var configuredRest = dictionaryValue(
-            settings instanceof Dictionary ? settings as Dictionary : null,
-            "defaultRestSec"
-        );
-        var defaultRest = Model.inRange(configuredRest, 0, Model.MAX_REST_SEC, false) ?
-            configuredRest as Number : 90;
-        var incrementOverrides = dictionaryValue(config, "incrementOverrides");
         for (var i = 0; i < entries.size(); i++) {
-            var entry = entries[i] as Dictionary;
-            var type = entry["loadType"] as String;
-            var timed = Model.sameString(type, "timed");
-            var loadable = Model.sameString(type, "weight");
-            var targets = entry["setTargets"] as Array;
-            var count = entry["workingSetCount"] as Number;
-            var rest = Model.inRange(entry["restSec"], 0, Model.MAX_REST_SEC, false) ?
-                entry["restSec"] as Number : defaultRest;
-            var increment = entry["increment100"];
-            // A routine cached before 0.4.2 holds the old 1 kg default; it was never user-set
-            // (overrides live in config), so it becomes the 2.5 kg default.
-            if (loadable && increment == 100 && !Model.sameString(entry["unit"], "lb")) {
-                increment = Model.defaultIncrement100("kg");
-            }
-            // The step chosen in the phone settings, per unit.
-            var step = dictionaryValue(
-                settings instanceof Dictionary ? settings as Dictionary : null,
-                Model.sameString(entry["unit"], "lb") ? "stepLb100" : "stepKg100"
-            );
-            if (loadable && Model.inRange(step, 25, 10000, false) && ((step as Number) % 25) == 0) {
-                increment = step;
-            }
-            var incrementOverride = dictionaryValue(
-                incrementOverrides instanceof Dictionary ? incrementOverrides as Dictionary : null,
-                entry["name"] as String
-            );
-            if (loadable && Model.inRange(incrementOverride, 25, 10000, false) &&
-                ((incrementOverride as Number) % 25) == 0) {
-                increment = incrementOverride;
-            }
-            var slots = [];
-            for (var s = 0; s < count; s++) {
-                var target = targets[s < targets.size() ? s : targets.size() - 1] as Dictionary;
-                // The plan's values: today's targets win over the last logged ones.
-                var draft = {
-                    "load100" => target["load100"],
-                    "reps" => timed ? null : target["reps"],
-                    "durationSec" => target["durationSec"],
-                    "durationEdited" => false,
-                    "targetAlertConsumed" => false
-                };
-                var slot = {"draft" => draft, "completed" => null};
-                if (Model.inRange(target["restSec"], 0, Model.MAX_REST_SEC, false)) {
-                    slot["restSec"] = target["restSec"];
-                }
-                if (target["amrap"] == true) {
-                    slot["amrap"] = true;
-                }
-                slots.add(slot);
-            }
-            var firstTarget = targets[0] as Dictionary;
-            var minReps = null;
-            var maxReps = null;
-            var minDuration = null;
-            var maxDuration = null;
-            for (var t = 0; t < targets.size(); t++) {
-                var target = targets[t] as Dictionary;
-                var value = timed ? target["durationSec"] : target["reps"];
-                if (timed) {
-                    minDuration = minDuration == null || value < minDuration ? value : minDuration;
-                    maxDuration = maxDuration == null || value > maxDuration ? value : maxDuration;
-                } else {
-                    var low = target["minReps"] instanceof Number ? target["minReps"] : value;
-                    minReps = minReps == null || low < minReps ? low : minReps;
-                    maxReps = maxReps == null || value > maxReps ? value : maxReps;
-                }
-            }
-            var warmupSlots = warmupSlotsFor(type, entry["warmups"] as Array, firstTarget);
-            var snapshot = {
-                "entryId" => entry["entryId"],
-                "liftosaurEntryId" => entry["liftosaurEntryId"],
-                "liftosaurPlannedSetCount" => count,
-                "exerciseId" => entry["exerciseId"],
-                "name" => entry["name"],
-                "loadType" => type,
-                "loadUnit" => entry["unit"],
-                "equipment" => entry["equipment"],
-                "superset" => entry["superset"],
-                "unilateral" => entry["unilateral"],
-                "weightIncrement100" => increment,
-                "restSec" => rest,
-                "plannedSetCount" => count,
-                "targetRepsMin" => minReps,
-                "targetRepsMax" => maxReps,
-                "targetDurationSec" => minDuration,
-                "planTargets" => cloneTargets(targets),
-                "warmups" => cloneTargets(entry["warmups"] as Array),
-                "warmupSlots" => warmupSlots,
-                "notes" => entry["notes"],
-                "prompts" => entry["prompts"],
-                "userVars" => defaultUserVars(entry["prompts"]),
-                "closedEarly" => false,
-                "slots" => slots
-            };
-            var cached = cache == null ? null : cache[entry["exerciseId"] as String];
-            var prior = LastPerformance.matchingSets(snapshot,
-                cached instanceof Dictionary ? cached as Dictionary : null);
-            snapshot["last"] = prior == null ? null :
-                LastPerformance.cloneEntry(cached as Dictionary, prior as Array);
-            // Weight not entered in the plan (askLoad): the drafts take the last logged weights
-            // instead of the plan's 0; without any, the set screen asks before the first set.
-            if (entry["askLoad"] == true) {
-                if (prior == null) {
-                    snapshot["askLoad"] = true;
-                }
-                var loaded = loadable || Model.sameString(type, "assistance");
-                for (var s = 0; s < count; s++) {
-                    var draft = (slots[s] as Dictionary)["draft"] as Dictionary;
-                    if (!loaded) {
-                        draft["load100"] = null;
-                    } else if (prior != null) {
-                        draft["load100"] = LastPerformance.setFor(prior as Array, s)[1];
-                    } else if (!Model.inRange(draft["load100"], 0, Model.MAX_LOAD100, false)) {
-                        draft["load100"] = 0;
-                    }
-                }
-            }
-            sessionExercises.add(snapshot);
+            sessionExercises.add(sessionExercise(entries[i] as Dictionary, cache, config));
         }
 
         return {

@@ -75,6 +75,9 @@ Squat / 2x5 / 40kg 2s|0s / warmup: none`,
     ]),
   ]);
 
+// 4 s: the app knows of the alert at the end before the 3 s around it begin.
+const timedHolds = () => timed().replaceAll("2s|0s", "4s|0s");
+
 const questions = () =>
   weeks([
     days([
@@ -99,6 +102,9 @@ Bench Press / 3x8 / 40kg / warmup: none / superset: A / progress: lp(2.5kg)`,
     ]),
   ]);
 
+// "small" with rests of 20 s: a rest that ends within a scenario.
+const quick = (unit: Unit) => small(unit).replace(/^(\S.*?)( \/ warmup:)/gm, "$1 20s$2");
+
 // Day 1 under another name: what the watch synced is not that day any more.
 const renamed = (unit: Unit) => small(unit).replace("## Day 1", "## Push");
 
@@ -108,5 +114,5 @@ const sweep = () =>
   weeks(Array.from({ length: SWEEP_WEEKS }, () => days(Array(2).fill("Squat / 2x5 / 60kg / warmup: none"))));
 
 export const programs: Record<string, (unit: Unit) => string> = {
-  small, week8, renamed, fiveDays, sixty, largest, pounds, kilos, timed, questions, noweight, superset, sweep,
+  small, week8, renamed, quick, fiveDays, sixty, largest, pounds, kilos, timed, timedHolds, questions, noweight, superset, sweep,
 };

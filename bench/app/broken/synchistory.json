@@ -1,0 +1,12 @@
+{
+    "about": "A set ticked on the phone is lost in the watch's history. Check 3 must fail.",
+    "scenario": "sync-join",
+    "check": "3",
+    "patches": [
+        {
+            "file": "SessionLogic.mc",
+            "old": "                archivedSlots.add({\"completed\" => (slots[j] as Dictionary)[\"completed\"]});\n",
+            "new": "                var done = (slots[j] as Dictionary)[\"completed\"];\n                archivedSlots.add({\"completed\" => done != null && done[\"phone\"] == true ? null : done});\n"
+        }
+    ]
+}

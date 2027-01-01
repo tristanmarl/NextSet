@@ -36,6 +36,7 @@
         <settingConfig type="list">
             <listEntry value="0">@Strings.LiveOff</listEntry>
             <listEntry value="1">@Strings.LiveSend</listEntry>
+            <listEntry value="2">@Strings.LiveReceive</listEntry>
         </settingConfig>
     </setting>
 </settings>

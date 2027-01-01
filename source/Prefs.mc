@@ -93,10 +93,10 @@ module Prefs {
         return result instanceof Boolean ? result as Boolean : true;
     }
 
-    // "Live workout": 0 off, 1 send sets.
+    // "Live workout": 0 off, 1 send sets, 2 send and receive.
     function liveSync() as Number {
         var result = value(LIVE_SYNC);
-        return result instanceof Number && result == 1 ? 1 : 0;
+        return result instanceof Number && (result == 1 || result == 2) ? result as Number : 0;
     }
 
     function step(id as String, allowed as Array<Number>, fallback as Number) as Number {

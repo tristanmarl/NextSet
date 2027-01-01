@@ -30,6 +30,7 @@ module Breadcrumb {
     const STEP_LIVE_OPEN = 13;
     const STEP_LIVE_SEND = 14;
     const STEP_LIVE_REPLY = 15;
+    const STEP_LIVE_MERGE = 16;
 
     // What must not start by itself after a crash (see hold).
     const HOLD_NONE = 0;
@@ -116,6 +117,7 @@ module Breadcrumb {
             case STEP_LIVE_OPEN: return "live start";
             case STEP_LIVE_SEND: return "live send";
             case STEP_LIVE_REPLY: return "live reply";
+            case STEP_LIVE_MERGE: return "live merge";
         }
         return "step " + step.toString();
     }
@@ -184,7 +186,7 @@ module Breadcrumb {
         if (step <= STEP_UPLOAD_FINISH) {
             return HOLD_UPLOAD;
         }
-        if (step >= STEP_LIVE_OPEN && step <= STEP_LIVE_REPLY) {
+        if (step >= STEP_LIVE_OPEN && step <= STEP_LIVE_MERGE) {
             return HOLD_LIVE;
         }
         return step == STEP_FINALIZE ? HOLD_FINALIZE : HOLD_NONE;

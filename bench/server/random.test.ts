@@ -24,3 +24,25 @@ test("only the steps between start and end can be left out, and they are all har
     expect(world.text).toContain("# Week 2");
   }
 });
+
+test("the phone run of a seed: the same workouts, no crashes, phone changes between agreements", () => {
+  let changes = 0;
+  for (let seed = 1; seed <= 500; seed++) {
+    const base = randomScenario(seed);
+    const sync = randomScenario(seed, true);
+    expect(sync.world).toEqual(base.world);
+    expect(sync.steps.filter((s) => ["crash", "die", "quit"].includes(s[0]))).toEqual([["crash"]]);
+    const days = (steps: unknown[][]) => steps.filter((s) => s[1] === "start").map((s) => s[2]);
+    expect(days(sync.steps)).toEqual(days(base.steps));
+    for (const i of sync.optional) {
+      expect(["maybe", "do"]).toContain(sync.steps[i][0]);
+    }
+    sync.steps.forEach((s, i) => {
+      if (s[1] === "maybe") {
+        changes++;
+        expect([sync.steps[i - 1][1], sync.steps[i + 2][1]]).toEqual(["agrees", "agrees"]);
+      }
+    });
+  }
+  expect(changes).toBeGreaterThan(100);
+});

@@ -45,6 +45,16 @@ class LiveLink {
     private var _totalMs as Number = 0;
     private var _maxMs as Number = 0;
     private var _minFree as Number? = null;
+    // Setting "Send and receive" only: the reply being taken over, the looks at the open workout
+    // and the sets a write left values out of.
+    private var _receive as LiveReceive? = null;
+    private var _omitted as Array? = null;
+    private var _lookSoon as Boolean = false;
+    private var _lookedAt as Number? = null;
+    private var _looks as Number = 0;
+    private var _restSeen as Object? = null;
+    // A reply did not fit: no more looks (kept in the record by the timer).
+    private var _noRoom as Boolean = false;
     // The phone's end is shown but not stored yet: no write near the vibration.
     private var _unsaved as Boolean = false;
     // The last launch's live workout to look at again ([id, start time]), and that look's steps.
@@ -54,6 +64,11 @@ class LiveLink {
     private var _checkSession as Dictionary? = null;
 
     const AGAIN_MS = 150;
+    // While a rest is on screen, at most so many looks in a row without a change; one more when
+    // the Overview opens or the app comes back, if the last reply is older.
+    const LOOK_MS = 20000;
+    const LOOK_SOON_MS = 10000;
+    const MAX_LOOKS = 6;
     const OTHER_WORKOUT_MS = 300000;
     const MAX_REFUSED = 3;
     // Sets per request: building the body of more does not fit one callback (scripts/watchdog.sh).
@@ -71,12 +86,16 @@ class LiveLink {
     // The setting and the key are read here only; nothing is stored yet.
     public function started(session as Dictionary) as Void {
         reset();
-        if (Prefs.liveSync() != 1 || !_sync.hasKey() || !Model.validProgramId(session["programId"])) {
+        var mode = Prefs.liveSync();
+        if (mode == 0 || !_sync.hasKey() || !Model.validProgramId(session["programId"])) {
             return;
         }
         _record = {"id" => session["id"], "state" => Liftosaur.LIVE_WAITING,
             "startTime" => (session["startedAt"] as Number).toLong() * 1000, "reason" => null,
             "entries" => {}, "sets" => {}};
+        if (mode == 2) {
+            (_record as Dictionary)["receive"] = true;
+        }
         committed();
     }
 
@@ -84,7 +103,7 @@ class LiveLink {
     public function resume() as Void {
         if (!_launched) {
             _launched = true;
-            _check = Prefs.liveSync() == 1 ? _store.loadLiveCheck() : null;
+            _check = Prefs.liveSync() != 0 ? _store.loadLiveCheck() : null;
         }
         var stored = _store.loadAnyLive();
         if (stored != null && Model.sameString(stored["state"], Liftosaur.LIVE_DISCARD)) {
@@ -96,6 +115,11 @@ class LiveLink {
             _committedAt = System.getTimer();
             // An opening workout may exist in Liftosaur: the same start is sent again.
             _phase = Model.sameString(stored["state"], Liftosaur.LIVE_OPENING) ? 2 : 0;
+            // Session and record are two writes: the rows follow the sets' ids.
+            if (stored["receive"] == true) {
+                rekey(_host.session() as Dictionary);
+                _lookSoon = true;
+            }
         }
         idle();
     }
@@ -139,6 +163,14 @@ class LiveLink {
         }
     }
 
+    // The Overview opened or the app came back.
+    public function lookSoon() as Void {
+        if (looking()) {
+            _lookSoon = true;
+            _sync.liveAt(System.getTimer() + AGAIN_MS);
+        }
+    }
+
     // The request is given up for something that cannot wait (Save, Discard, a user action). Sets
     // it carried may have arrived.
     public function abandon() as Void {
@@ -159,6 +191,18 @@ class LiveLink {
         }
         clearReply();
         _keys = null;
+        stopping();
+    }
+
+    // The app closes: what a reply has committed gets its record and laps, the rest is dropped.
+    public function stopping() as Void {
+        if (_receive != null && _record != null) {
+            var record = (_receive as LiveReceive).finish(_record as Dictionary);
+            if (record != _record) {
+                _record = record;
+                _store.saveLive(record);
+            }
+        }
     }
 
     // Before the upload job is made: marks the deleted sets. Returns the record, null when the
@@ -179,7 +223,8 @@ class LiveLink {
                 record["entries"] = {};
                 record["sets"] = {};
             } else {
-                record = LiveLogic.markDeleted(session, record);
+                record = LiveLogic.markDeleted(session,
+                    LiveLogic.closeOmitted(LiveLogic.rekey(session, record)));
                 _store.saveLive(record);
             }
         }
@@ -249,6 +294,20 @@ class LiveLink {
 
     // The web callback: kept for the timer. The reply to sent sets is read for its error only.
     public function replied(purpose as String, responseCode as Number, data as Object?) as Void {
+        // Before anything is allocated: a reply with the whole workout has to leave room.
+        var free = System.getSystemStats().freeMemory;
+        var whole = purpose.equals(Liftosaur.REQ_LIVE_SETS) || purpose.equals(Liftosaur.REQ_LIVE_LOOK) ||
+            purpose.equals(Liftosaur.REQ_LIVE_CURRENT) || purpose.equals(Liftosaur.REQ_LIVE_START) ||
+            purpose.equals(Liftosaur.REQ_LIVE_PREVIEW);
+        if (whole && !LiveLogic.replyUsable(free, responseCode)) {
+            data = null;
+            var receives = _record != null && (_record as Dictionary)["receive"] == true;
+            _noRoom = _noRoom || receives;
+            // A write is confirmed by its code alone, anything else was not received.
+            if (!purpose.equals(Liftosaur.REQ_LIVE_SETS) && responseCode >= 200 && responseCode < 300) {
+                responseCode = -403;
+            }
+        }
         var took = System.getTimer() - _sentAt;
         _replies++;
         _totalMs += took;
@@ -262,7 +321,12 @@ class LiveLink {
         _purpose = purpose;
         _code = reads && ok && data == null ? -400 : responseCode;
         _error = !ok && body != null && body["code"] instanceof String ? body["code"] as String : null;
-        _data = reads && ok ? data : null;
+        // The reply to sent sets is read with setting "Send and receive" only.
+        _data = ok && (reads || (responseCode == 200 && looking())) &&
+            !purpose.equals(Liftosaur.REQ_LIVE_DISCARD) ? data : null;
+        if (ok && whole) {
+            _lookedAt = System.getTimer();
+        }
         _checked = false;
         _sync.liveAt(System.getTimer());
     }
@@ -273,6 +337,10 @@ class LiveLink {
         var checks = Model.sameString(_purpose, Liftosaur.REQ_LIVE_VERIFY) ||
             (_discard == null && !active() && _check != null && !_host.isWorkoutRunning());
         if (!checks && _discard == null && !active()) {
+            return;
+        }
+        if (_purpose == null && _receive != null && (_receive as LiveReceive).busy() && active()) {
+            receiveStep(now);
             return;
         }
         var wait = quiet(now);
@@ -446,6 +514,13 @@ class LiveLink {
         _waitUntil = null;
         _failures = 0;
         _unsaved = false;
+        _receive = null;
+        _omitted = null;
+        _lookSoon = false;
+        _lookedAt = null;
+        _looks = 0;
+        _restSeen = null;
+        _noRoom = false;
     }
 
     private function clearReply() as Void {
@@ -512,6 +587,10 @@ class LiveLink {
         var record = _record as Dictionary;
         if (_keys == null) {
             Breadcrumb.enter(Breadcrumb.STEP_LIVE_SEND, 0, 0);
+            if (record["receive"] == true) {
+                rekey(session);
+                record = _record as Dictionary;
+            }
             var held = [] as Array;
             held.addAll(_held);
             held.addAll(_refused);
@@ -530,6 +609,8 @@ class LiveLink {
             if (keys.size() > 0) {
                 _keys = keys;
                 _sync.liveAt(now + AGAIN_MS);
+            } else {
+                look(now);
             }
             return;
         }
@@ -547,6 +628,7 @@ class LiveLink {
         var body = LiveLogic.body(session, record, keys, sent);
         if (sent.size() > 0) {
             _sent = sent;
+            _omitted = record["receive"] == true ? LiveLogic.omittedIds(body) : null;
             if (!send(Liftosaur.REQ_LIVE_SETS, Communications.HTTP_REQUEST_METHOD_POST, "/workout/sets",
                     body, true, now)) {
                 _sent = null;
@@ -579,8 +661,12 @@ class LiveLink {
         _sent = null;
         if (_record != null && texts.size() > 0) {
             _record = LiveLogic.confirm(_record as Dictionary, texts);
+            if (_omitted != null && (_omitted as Array).size() > 0) {
+                _record = LiveLogic.addOmitted(_record as Dictionary, _omitted as Array);
+            }
             _store.saveLive(_record as Dictionary);
         }
+        _omitted = null;
     }
 
     private function handleReply(now as Number) as Void {
@@ -604,11 +690,32 @@ class LiveLink {
         }
         var code = _code;
         var error = _error;
+        if (_noRoom) {
+            stopLooking();
+        }
         if (purpose.equals(Liftosaur.REQ_LIVE_SETS)) {
             Breadcrumb.enter(Breadcrumb.STEP_LIVE_REPLY, 0, 0);
+            var data = _data;
+            var keys = _sent == null ? [] : (_sent as Dictionary).keys();
             clearReply();
             setsReplied(now, code, error);
+            if (data != null && accepted(code) && looking()) {
+                receiver().take(data, _record as Dictionary, keys);
+            }
             Breadcrumb.leave();
+            return;
+        }
+        if (purpose.equals(Liftosaur.REQ_LIVE_LOOK)) {
+            var data = _data;
+            clearReply();
+            if (data != null && looking()) {
+                receiver().take(data, _record as Dictionary, []);
+            } else if (Model.sameString(LiveLogic.nextState((_record as Dictionary)["state"] as String,
+                    code, error), Liftosaur.LIVE_ENDED)) {
+                ended(now, null);
+                return;
+            }
+            _sync.liveAt(now + AGAIN_MS);
             return;
         }
         var ok = code >= 200 && code < 300;
@@ -695,7 +802,7 @@ class LiveLink {
                 off("start reply does not fit");
                 return;
             }
-            opened(now, record);
+            opened(now, record, data);
         } else if (Model.sameString(error, Liftosaur.ERR_ALREADY_ACTIVE)) {
             setState(Liftosaur.LIVE_WAITING, null);
             send(Liftosaur.REQ_LIVE_CURRENT, Communications.HTTP_REQUEST_METHOD_GET, "/workout/current",
@@ -714,7 +821,7 @@ class LiveLink {
             var until = Time.now().value().toLong() * 1000;
             if (record != null && (record["startTime"] as Long) >= start - UploadLogic.SAME_DAY_BEFORE_MS &&
                 (record["startTime"] as Long) <= until) {
-                opened(now, record);
+                opened(now, record, data);
                 return;
             }
             waitFor(now);
@@ -727,11 +834,23 @@ class LiveLink {
         }
     }
 
-    private function opened(now as Number, record as Dictionary) as Void {
+    // The reply that opened or joined also tells the set ids and what the phone ticked already.
+    private function opened(now as Number, record as Dictionary, data as Object?) as Void {
+        var old = _record as Dictionary;
+        if (old["receive"] == true) {
+            record["receive"] = true;
+            if (old["noLooks"] == true) {
+                record["noLooks"] = true;
+                record["told"] = true;
+            }
+        }
         _record = record;
         _store.saveLive(record);
         _failures = 0;
         _waitUntil = null;
+        if (looking()) {
+            receiver().take(data, record, []);
+        }
         _sync.liveAt(now + AGAIN_MS);
     }
 
@@ -785,6 +904,129 @@ class LiveLink {
         }
     }
 
+    // ---- What the phone changes (setting "Send and receive") ----
+
+    private function looking() as Boolean {
+        if (_record == null || !_host.isWorkoutRunning()) {
+            return false;
+        }
+        var record = _record as Dictionary;
+        return record["receive"] == true && record["noLooks"] != true &&
+            (Model.sameString(record["state"], Liftosaur.LIVE_OPEN) ||
+             Model.sameString(record["state"], Liftosaur.LIVE_JOINED));
+    }
+
+    private function receiver() as LiveReceive {
+        if (_receive == null) {
+            _receive = new LiveReceive(_sync, _store, _host);
+        }
+        return _receive as LiveReceive;
+    }
+
+    // Nothing is to be sent: the next look, if one is due.
+    private function look(now as Number) as Void {
+        if (!looking()) {
+            return;
+        }
+        var session = _host.session() as Dictionary;
+        var resting = _host.hasRestShown();
+        if (resting && (session["rest"] as Dictionary)["id"] != _restSeen) {
+            _restSeen = (session["rest"] as Dictionary)["id"];
+            _looks = 0;
+        }
+        if (!_lookSoon && (!resting || _looks >= MAX_LOOKS)) {
+            return;
+        }
+        var due = _lookedAt == null ? now : (_lookedAt as Number) + (_lookSoon ? LOOK_SOON_MS : LOOK_MS);
+        if (due - now > 0) {
+            _sync.liveAt(due);
+        } else if (!_sync.lookScreen(resting)) {
+            // Without a rest the lifter went on to the set.
+            if (resting) {
+                _sync.liveAt(now + 2000);
+            } else {
+                _lookSoon = false;
+            }
+        } else if (_host.hasRunningTimed()) {
+            _sync.liveAt(now + 2000);
+        } else {
+            _lookedAt = now;
+            if (send(Liftosaur.REQ_LIVE_LOOK, Communications.HTTP_REQUEST_METHOD_GET, "/workout/current",
+                    null, false, now)) {
+                _looks += _lookSoon ? 0 : 1;
+                _lookSoon = false;
+            }
+        }
+    }
+
+    private function receiveStep(now as Number) as Void {
+        var receive = _receive as LiveReceive;
+        var key = getApp().keyAt;
+        var ready = _sync.applyScreen() && !_host.hasRunningTimed() &&
+            (key == null || now - (key as Number) >= LiveLogic.AFTER_KEY_MS);
+        var delay = receive.step(_record as Dictionary, ready, quiet(now));
+        var record = receive.takeRecord();
+        if (record != null) {
+            var old = _record as Dictionary;
+            _held = LiveLogic.moveKeys(_held, old, record);
+            _refused = LiveLogic.moveKeys(_refused, old, record);
+            _single = LiveLogic.moveKeys(_single, old, record);
+            _record = record;
+        }
+        if (delay == -1) {
+            if (receive.changed()) {
+                _looks = 0;
+            }
+            if (receive.notShown()) {
+                tellNotShown();
+            }
+        } else if (delay == -2) {
+            _lookSoon = true;
+        }
+        _sync.liveAt(now + (delay < 0 ? AGAIN_MS : delay));
+    }
+
+    private function tellNotShown() as Void {
+        var record = _record as Dictionary;
+        if (record["told"] == true) {
+            return;
+        }
+        var next = SessionLogic.copyDictionary(record);
+        next["told"] = true;
+        _record = next;
+        _store.saveLive(next);
+        _sync.notePhone("Phone change not shown", null);
+    }
+
+    // A reply did not fit the watch's memory: no more looks in this workout.
+    private function stopLooking() as Void {
+        _noRoom = false;
+        if (_record == null) {
+            return;
+        }
+        var next = SessionLogic.copyDictionary(_record as Dictionary);
+        next["noLooks"] = true;
+        _record = next;
+        _stored = true;
+        _store.saveLive(next);
+        tellNotShown();
+    }
+
+    // Rows follow their set ids after sets moved; the link's own keys with them.
+    private function rekey(session as Dictionary) as Void {
+        var old = _record as Dictionary;
+        var next = LiveLogic.rekey(session, old);
+        if (next == old) {
+            return;
+        }
+        _held = LiveLogic.moveKeys(_held, old, next);
+        _refused = LiveLogic.moveKeys(_refused, old, next);
+        _single = LiveLogic.moveKeys(_single, old, next);
+        _record = next;
+        _stored = true;
+        _store.saveLive(next);
+    }
+
     private function off(reason as String) as Void {
         setState(Liftosaur.LIVE_OFF, Model.fit(reason, 48));
     }
@@ -824,7 +1066,9 @@ class LiveLink {
         for (var i = 0; i < rows.size(); i++) {
             var text = (rows[i] as Array)[1];
             if (text != null && (text as String).length() > 0 &&
-                !Model.sameString(text, Liftosaur.LIVE_UNKNOWN)) {
+                !Model.sameString(text, Liftosaur.LIVE_UNKNOWN) &&
+                !Model.sameString(text, Liftosaur.LIVE_NEW) &&
+                !Model.sameString(text, Liftosaur.LIVE_GONE)) {
                 count++;
             }
         }

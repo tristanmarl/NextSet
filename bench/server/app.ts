@@ -6,7 +6,7 @@ import { scenarios } from "../scenarios";
 import type { Scenario } from "../scenarios/types";
 import { applyFault, Faults } from "./faults";
 import { judge } from "./judge";
-import { compareOpen } from "./live";
+import { compareAll, compareOpen } from "./live";
 import { randomScenario } from "./random";
 import { parse } from "./lines";
 import { record } from "./recording";
@@ -32,15 +32,16 @@ let run: Run | undefined;
 const json = (value: unknown, status = 200) => Response.json(value, { status });
 const failed = (error: string, status = 400) => json({ ok: false, error }, status);
 
-// "random-17" is made from its seed, "random-17-live" is the same run with the live workout on.
+// "random-17" is made from its seed. "random-17-live" is the same run with the live workout on,
+// "random-17-sync" one with the watch taking over what the phone changes in it.
 function find(name: string, without: number[]) {
-  const seed = /^random-(\d+)(-live)?$/.exec(name);
+  const seed = /^random-(\d+)(-live|-sync)?$/.exec(name);
   if (!seed) {
     return { scenario: scenarios.find((s) => s.name === name) };
   }
-  const { steps, optional, ...random } = randomScenario(Number(seed[1]));
+  const { steps, optional, ...random } = randomScenario(Number(seed[1]), seed[2] === "-sync");
   const left = new Set(without.filter((i) => optional.includes(i)));
-  const live = seed[2] ? { name, prefs: { liveSync: 1 } } : {};
+  const live = seed[2] === "-live" ? { name, prefs: { liveSync: 1 } } : {};
   return { scenario: { ...random, ...live, steps: steps.filter((_, i) => !left.has(i)) }, optional };
 }
 
@@ -79,7 +80,19 @@ async function look(current: Run, what: any): Promise<void> {
   current.looks.push(problem);
 }
 
-async function act(current: Run, [name, ...args]: any[]): Promise<unknown> {
+// "again": the watch has not got there yet, the robot asks once more with its sets as they are then.
+// "last": it gave up, check 8 reports what differs.
+async function agrees(current: Run, what: any, last: boolean): Promise<unknown> {
+  const { workout } = await current.world.api("GET", "/workout/current");
+  const problem = compareAll(workout, what);
+  if (problem && !last) {
+    return { ok: true, again: problem };
+  }
+  current.looks.push(problem);
+  return { ok: true };
+}
+
+async function act(current: Run, [name, ...args]: any[], step: number): Promise<unknown> {
   try {
     if (name === "fault") {
       current.faults.add(args[0], args[1], args[2]);
@@ -90,12 +103,32 @@ async function act(current: Run, [name, ...args]: any[]): Promise<unknown> {
       await look(current, args[0]);
     } else if (name === "back") {
       current.faults.back();
+    } else if (name === "agrees") {
+      return await agrees(current, args[0], args[1] === "last");
+    } else if (name === "maybe") {
+      // A random run does not know whether the phone has such a set.
+      await current.world.phone(args[0], args.slice(1), step).catch(() => {});
     } else {
-      await current.world.phone(name, args);
+      await current.world.phone(name, args, step);
     }
     return { ok: true };
   } catch (error) {
-    return { ok: false, error: String((error as Error).message ?? error) };
+    // The watch has not opened the workout yet: there is nothing on the phone to act on. The robot
+    // asks again, and gives up after its 20 s.
+    const message = String((error as Error).message ?? error);
+    if (message === "The phone has no exercise" && !(await isOpen(current))) {
+      return { ok: true, again: message };
+    }
+    return { ok: false, error: message };
+  }
+}
+
+async function isOpen(current: Run): Promise<boolean> {
+  try {
+    const { workout } = await current.world.api("GET", "/workout/current");
+    return workout != null;
+  } catch {
+    return false;
   }
 }
 
@@ -158,10 +191,14 @@ async function serve(request: Request): Promise<Response> {
       }
       let reply = current.done.get(String(step));
       if (!reply) {
-        reply = act(current, action);
+        reply = act(current, action, step);
         current.done.set(String(step), reply);
       }
-      return json(await reply);
+      const result: any = await reply;
+      if (result.again) {
+        current.done.delete(String(step));
+      }
+      return json(result);
     }
     case "POST /_bench/judge": {
       const output = await request.text();
@@ -172,7 +209,7 @@ async function serve(request: Request): Promise<Response> {
         ? await replay(output, current.log, current.world, await createWorld(current.scenario.world))
         : undefined;
       return json(
-        judge(output, current.log, state, expect, current.faults.unused(), recorded(current.scenario), replayed, current.looks)
+        judge(output, current.log, state, expect, current.world.collision() ? [...current.faults.unused(), "the collision met no set write"] : current.faults.unused(), recorded(current.scenario), replayed, current.looks)
       );
     }
     case "POST /_bench/recording":

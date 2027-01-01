@@ -9,6 +9,90 @@ import Toybox.Math;
 // "entries" {entryId => [Liftosaur entry id, planned working sets, promptedVars or null]},
 // "sets" {key => [set id, confirmed text or null, plan values if any]}}.
 module LiveLogic {
+    // Free memory a reply with the workout has to leave, below it the reply is dropped
+    // (docs/LIVE_WORKOUT_PLAN.md, Memory). A guess until a real fr255-class watch is tried.
+    const REPLY_FLOOR = 61440;
+
+    function replyUsable(free as Number, code as Number) as Boolean {
+        return free >= REPLY_FLOOR && code != -402 && code != -403;
+    }
+
+    // The sets of a request body that leave out weight or reps for Liftosaur to fill in.
+    function omittedIds(body as Dictionary) as Array {
+        var result = [];
+        var rows = body["sets"] as Array;
+        for (var i = 0; i < rows.size(); i++) {
+            var row = rows[i] as Dictionary;
+            var completed = row["completed"];
+            if (completed instanceof Dictionary &&
+                (!(completed as Dictionary).hasKey("weight") || !(completed as Dictionary).hasKey("reps"))) {
+                result.add(row["setId"]);
+            }
+        }
+        return result;
+    }
+
+    // "omitted" in the record: sent like that, and what Liftosaur logged was not taken over yet.
+    function addOmitted(record as Dictionary, ids as Array) as Dictionary {
+        var next = SessionLogic.copyDictionary(record);
+        var all = [];
+        if (record["omitted"] instanceof Array) {
+            all.addAll(record["omitted"] as Array);
+        }
+        for (var i = 0; i < ids.size(); i++) {
+            if (all.indexOf(ids[i]) < 0) {
+                all.add(ids[i]);
+            }
+        }
+        next["omitted"] = all;
+        return next;
+    }
+
+    // At Save: what Liftosaur has of those sets is unknown, so the upload sends the watch's.
+    function closeOmitted(record as Dictionary) as Dictionary {
+        var ids = record["omitted"];
+        if (!(ids instanceof Array)) {
+            return record;
+        }
+        var next = SessionLogic.copyDictionary(record);
+        var sets = SessionLogic.copyDictionary(record["sets"] as Dictionary);
+        var keys = sets.keys();
+        for (var i = 0; i < keys.size(); i++) {
+            var row = (sets[keys[i]] as Array).slice(0, null);
+            if ((ids as Array).indexOf(row[0]) >= 0 && row[1] != null) {
+                row[1] = Liftosaur.LIVE_UNKNOWN;
+                sets[keys[i]] = row;
+            }
+        }
+        next["sets"] = sets;
+        next.remove("omitted");
+        return next;
+    }
+
+    // The same sets' keys after rows moved, by set id; one whose set is gone is left out.
+    function moveKeys(keys as Array, before as Dictionary, after as Dictionary) as Array {
+        var result = [];
+        var old = before["sets"] as Dictionary;
+        var rows = after["sets"] as Dictionary;
+        var names = rows.keys();
+        for (var i = 0; i < keys.size(); i++) {
+            var row = old[keys[i]];
+            if (row == null) {
+                if (rows[keys[i]] == null) {
+                    result.add(keys[i]);
+                }
+                continue;
+            }
+            for (var n = 0; n < names.size(); n++) {
+                if (Model.sameString((rows[names[n]] as Array)[0], (row as Array)[0])) {
+                    result.add(names[n]);
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
     function slotKey(entryId as String, slot as Number) as String {
         return entryId + "|" + slot.toString();
     }
@@ -87,9 +171,15 @@ module LiveLogic {
             "reason" => null, "entries" => known, "sets" => sets};
     }
 
-    // Keeps of a plan set only what UploadLogic.mappedCompleted reads and the session lacks.
     function addSet(sets as Dictionary, key as String, plan as Dictionary, timed as Boolean,
                     unilateral as Boolean) as Void {
+        var keep = planKeep(plan, timed, unilateral);
+        sets[key] = keep.size() > 0 ? [plan["setId"], null, keep] : [plan["setId"], null];
+    }
+
+    // Keeps of a plan set only what UploadLogic.mappedCompleted reads and the session lacks.
+    function planKeep(plan as Dictionary, timed as Boolean,
+                      unilateral as Boolean) as Dictionary {
         var keep = {};
         if (plan["logRpe"] == true) {
             keep["logRpe"] = true;
@@ -104,7 +194,7 @@ module LiveLogic {
         if (load != null && (load as Number) > 0) {
             keep["weight"] = plan["weight"];
         }
-        sets[key] = keep.size() > 0 ? [plan["setId"], null, keep] : [plan["setId"], null];
+        return keep;
     }
 
     // The id of a set: the record's, else (added on the watch) the one the final upload would
@@ -203,6 +293,9 @@ module LiveLogic {
                 var slot = i < warmups ? Model.WARMUP_BASE + i : i - warmups;
                 var key = slotKey(id, slot);
                 var row = sets[key];
+                if (row != null && Model.sameString((row as Array)[1], Liftosaur.LIVE_GONE)) {
+                    continue;
+                }
                 // Not in the reply: a working set added on the watch is sent, a warmup never.
                 if ((row == null && (slot >= Model.WARMUP_BASE ||
                         slot < ((entry as Array)[1] as Number))) ||
@@ -211,6 +304,10 @@ module LiveLogic {
                 }
                 var now = text(exercise, slot);
                 var confirmed = row == null ? null : (row as Array)[1];
+                if (Model.sameString(confirmed, Liftosaur.LIVE_NEW)) {
+                    // Nothing to tell about an open one.
+                    confirmed = null;
+                }
                 if (confirmed == null ? now.length() > 0 : !now.equals(confirmed)) {
                     result.add(key);
                 }
@@ -240,7 +337,9 @@ module LiveLogic {
                 continue;
             }
             var planned = (entry as Array)[1] as Number;
-            var added = slot < Model.WARMUP_BASE && slot >= planned;
+            var stored = sets[key] == null ? null : (sets[key] as Array)[1];
+            var isNew = Model.sameString(stored, Liftosaur.LIVE_NEW);
+            var added = slot < Model.WARMUP_BASE && (slot >= planned || isNew);
             var completed = null;
             if ((found as Dictionary)["completed"] instanceof Dictionary) {
                 var type = exercise["loadType"] as String;
@@ -261,18 +360,173 @@ module LiveLogic {
                 if (completed == null) {
                     continue;
                 }
+                // The first write of a set with an id: what the lifter left alone is left out,
+                // so a value typed on the phone counts.
+                if (!added && sets[key] != null && stored == null &&
+                        (found as Dictionary)["sid"] != null) {
+                    omitUnchanged(completed as Dictionary, exercise, slot, found as Dictionary,
+                        plan);
+                }
             }
-            var row = {"entryId" => (entry as Array)[0], "setId" => setId(record, key),
+            var setName = sets[key] == null && (found as Dictionary)["sid"] != null ?
+                (found as Dictionary)["sid"] : setId(record, key);
+            var row = {"entryId" => (entry as Array)[0], "setId" => setName,
                 "completed" => completed};
             // An append whose answer was lost is repeated: Liftosaur ignores one it has.
-            if (added && completed != null && (sets[key] == null ||
-                    Model.sameString((sets[key] as Array)[1], Liftosaur.LIVE_UNKNOWN))) {
+            if (added && completed != null && (sets[key] == null || isNew ||
+                    Model.sameString(stored, Liftosaur.LIVE_UNKNOWN))) {
                 row["append"] = true;
             }
             rows.add(row);
             sent[key] = text(exercise, slot);
         }
         return {"sets" => rows};
+    }
+
+    // Takes weight and reps out of a set's "completed" when they are the target, not changed on
+    // that set (SessionLogic.updateDraft) and Liftosaur does not ask for them (keep's "askWeight"
+    // and "askReps", LiveMerge.reduce). A timed set is sent whole.
+    function omitUnchanged(completed as Dictionary, exercise as Dictionary, slot as Number,
+                           found as Dictionary, keep as Dictionary) as Void {
+        var warmup = slot >= Model.WARMUP_BASE;
+        var targets = exercise[warmup ? "warmups" : "planTargets"];
+        var index = warmup ? slot - Model.WARMUP_BASE : slot;
+        if (Model.sameString(exercise["loadType"], "timed") || !(targets instanceof Array) ||
+            index >= (targets as Array).size()) {
+            return;
+        }
+        var target = (targets as Array)[index] as Dictionary;
+        var draft = found["draft"] as Dictionary;
+        var done = found["completed"] as Dictionary;
+        if (keep["askWeight"] == false && target["load100"] != null &&
+            target["load100"] == done["load100"] && draft["ownLoad"] != true) {
+            completed.remove("weight");
+        }
+        if (keep["askReps"] == false && found["amrap"] != true && target["reps"] != null &&
+            target["reps"] == done["reps"] && draft["ownReps"] != true) {
+            completed.remove("reps");
+            completed.remove("repsLeft");
+        }
+    }
+
+    // The record's rows in the session's order: a change from the phone moves slot numbers, and
+    // session and record are two writes. Only exercises whose sets have ids ("sid") are touched:
+    // a row follows its id, a working set without one is LIVE_NEW, a row without a set goes.
+    // Returns the record itself when nothing moves.
+    function rekey(session as Dictionary, record as Dictionary) as Dictionary {
+        var sets = record["sets"] as Dictionary;
+        var result = null;
+        var exercises = session["exercises"] as Array;
+        for (var e = 0; e < exercises.size(); e++) {
+            var exercise = exercises[e] as Dictionary;
+            var id = exercise["entryId"] as String;
+            var slots = exercise["slots"] as Array;
+            if ((record["entries"] as Dictionary)[id] == null || !hasIds(slots)) {
+                continue;
+            }
+            var keys = entryKeys(sets, id);
+            var byId = {};
+            for (var k = 0; k < keys.size(); k++) {
+                var row = sets[keys[k]] as Array;
+                byId[row[0]] = row;
+            }
+            var warmups = exercise["warmupSlots"] instanceof Array ?
+                exercise["warmupSlots"] as Array : [];
+            var rows = {};
+            for (var i = 0; i < slots.size() + warmups.size(); i++) {
+                var warmup = i >= slots.size();
+                var slot = (warmup ? warmups[i - slots.size()] : slots[i]) as Dictionary;
+                var sid = slot["sid"];
+                var key = slotKey(id, warmup ? Model.WARMUP_BASE + i - slots.size() : i);
+                if (sid != null) {
+                    var row = byId[sid];
+                    if (row != null) {
+                        rows[key] = row;
+                    } else if (!warmup) {
+                        rows[key] = [sid, Liftosaur.LIVE_NEW];
+                    }
+                }
+            }
+            if (!sameRows(sets, keys, rows)) {
+                if (result == null) {
+                    result = SessionLogic.copyDictionary(sets);
+                }
+                replaceRows(result as Dictionary, keys, rows);
+            }
+        }
+        if (result == null) {
+            return record;
+        }
+        var next = SessionLogic.copyDictionary(record);
+        next["sets"] = result;
+        return next;
+    }
+
+    function hasIds(slots as Array) as Boolean {
+        for (var i = 0; i < slots.size(); i++) {
+            if ((slots[i] as Dictionary)["sid"] != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function entryKeys(sets as Dictionary, entryId as String) as Array {
+        var all = sets.keys();
+        var result = [];
+        for (var i = 0; i < all.size(); i++) {
+            if (keyEntry(all[i] as String).equals(entryId)) {
+                result.add(all[i]);
+            }
+        }
+        return result;
+    }
+
+    // Whether the entry's rows (keys, in sets) are these. Id and text name a row; its plan values
+    // are compared too.
+    function sameRows(sets as Dictionary, keys as Array, rows as Dictionary) as Boolean {
+        if (keys.size() != rows.size()) {
+            return false;
+        }
+        for (var i = 0; i < keys.size(); i++) {
+            var new_ = rows[keys[i]];
+            if (new_ == null || !sameRow(sets[keys[i]] as Array, new_ as Array)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function sameRow(left as Array, right as Array) as Boolean {
+        if (left == right) {
+            return true;
+        }
+        if (left.size() != right.size() || !left[0].equals(right[0]) ||
+            (left[1] == null ? right[1] != null : !Model.sameString(left[1], right[1]))) {
+            return false;
+        }
+        if (left.size() < 3) {
+            return true;
+        }
+        var a = left[2] as Dictionary;
+        var b = right[2] as Dictionary;
+        var names = a.keys();
+        for (var i = 0; i < names.size(); i++) {
+            if (!b.hasKey(names[i]) || !a[names[i]].equals(b[names[i]])) {
+                return false;
+            }
+        }
+        return a.size() == b.size();
+    }
+
+    function replaceRows(sets as Dictionary, keys as Array, rows as Dictionary) as Void {
+        for (var i = 0; i < keys.size(); i++) {
+            sets.remove(keys[i]);
+        }
+        var added = rows.keys();
+        for (var i = 0; i < added.size(); i++) {
+            sets[added[i]] = rows[added[i]];
+        }
     }
 
     // The record after Liftosaur answered: sent is {key => the text that was sent}.
@@ -303,7 +557,9 @@ module LiveLogic {
         for (var i = 0; i < keys.size(); i++) {
             var row = (sets[keys[i]] as Array).slice(0, null);
             var confirmed = row[1];
-            if (confirmed == null || (confirmed as String).length() == 0) {
+            if (confirmed == null || (confirmed as String).length() == 0 ||
+                Model.sameString(confirmed, Liftosaur.LIVE_NEW) ||
+                Model.sameString(confirmed, Liftosaur.LIVE_GONE)) {
                 continue;
             }
             if (current(session, keys[i] as String).length() == 0) {
@@ -514,6 +770,8 @@ module LiveLogic {
 
     // Logging a set saves it and vibrates: nothing for 3 s after that, and a little for the order
     // of the two.
+    // A change of the phone waits this long after a key.
+    const AFTER_KEY_MS = 2000;
     const AFTER_COMMIT_MS = 3200;
 
     // Milliseconds until live work is allowed, 0 now: not within AFTER_COMMIT_MS of the last commit, not from

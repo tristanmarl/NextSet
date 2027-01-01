@@ -34,7 +34,7 @@ module PrefsTests {
         ok = WorkoutTests.check(logger, wrong && Prefs.apiKey() == null &&
             Model.sameString(Prefs.webhookUrl(), ""), "wrong types are the defaults") && ok;
         Prefs.useTestStore({"defaultRestSec" => -1, "stepKg" => 300, "stepLb" => 200,
-            "liveSync" => 2});
+            "liveSync" => 3});
         var range = Prefs.defaultRestSec() == 90 && Prefs.stepKg100() == 250 && Prefs.stepLb100() == 500 &&
             Prefs.liveSync() == 0;
         Prefs.useTestStore({"defaultRestSec" => Model.MAX_REST_SEC + 1});

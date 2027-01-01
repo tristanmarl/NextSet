@@ -175,7 +175,7 @@ The 30 s workout clock checkpoint writes only the small `ckpt` key (`[sessionId,
 
 ### Live workout
 
-Setting `liveSync` = "Send sets" (`docs/LIVE_WORKOUT_PLAN.md`, step 1). Off: no record and no live request. `LiveLogic` is the pure part, `LiveLink` runs it. `LiftosaurSync` owns the link and lends it the one request slot, the one timer (`_liveDue`) and `liveSend`, which changes no error code, notice or upload retry. Live requests time out after 30 s.
+Setting `liveSync` = "Send sets" or "Send and receive" (`docs/LIVE_WORKOUT_PLAN.md`, steps 1 and 2). Off: no record and no live request. `LiveLogic` is the pure part, `LiveLink` runs it. `LiftosaurSync` owns the link and lends it the one request slot, the one timer (`_liveDue`) and `liveSend`, which changes no error code, notice or upload retry. Live requests time out after 30 s.
 
 - **Hooks:** START (setting and key are read there only), every session commit (only sets the due time to 3 s later), `finish`, finalization (`saving` / `discarded`) and `resumeUploads` (launch with a running workout or a pending discard).
 - **Quiet times:** `LiveLogic.quietWaitMs`: nothing within 3 s of a commit (logging a set vibrates), from 3 s before to 3 s after an expected vibration, or during a timed set. Replies are only noted in the web callback; checking, mapping and every storage write run from the timer.
@@ -190,6 +190,9 @@ Setting `liveSync` = "Send sets" (`docs/LIVE_WORKOUT_PLAN.md`, step 1). Off: no 
 - **Joining at upload:** a `linked` job whose start gets `workout_already_active` asks `GET /workout/current`; the same day started up to 3 h before its START is joined (`joinedStart`), anything else blocks as before.
 - A record whose set ids the start reply does not know at all (deleted on the phone, started again) is ignored by `mapLive`.
 - **Diagnostics:** "Live: open, 14 sets sent", reply times and lowest free memory; stored at Save / Discard in `diag.live`.
+- **Receiving (setting 2, record `receive`):** the replies to sent sets, the start reply and `GET /workout/current` (every 20 s while a rest is on screen, at most 6 without a change; once when the Overview opens or the app comes back and the last reply is older than 10 s). `LiveReceive` takes one over in steps of a callback each: `LiveMerge.reduce` cuts it to one "look" per known exercise, `reducePart` reduces `REDUCE_PART` of them and then frees it, `merge` applies `PART` of them to copies, then session (`commitMerged`, no commit of the lifter's), record and one FIT lap per step. Only over the Overview or the set screen, no timed set, 2 s after the last key, outside the quiet times; else it is dropped and asked for again. A session changed meanwhile: the merge starts again from the looks. At Save and when the app closes, what is committed still gets its record and laps (`stopping`).
+- **Merging:** sets are found by `sid`, Liftosaur's set id on the slot. A logged set the phone removed keeps its place. Values the lifter changes with "Send and receive" are marked as their own even before the ids are known. A warmup without reps takes the first working set's. `seen` remembers the server text shown for a logged set (`forgetSent` takes out what was just sent); only a set unticked after it was seen is reopened. `LiveLogic.rekey` brings the record's `entryId|slot` keys back in line with the slots. Record texts besides the sent values: `new` (added on the watch, appended once logged), `gone` (logged here, deleted there: kept, not sent). Sets sent without weight or reps are listed (`omitted`) until a reply is taken over; at Save they count as unknown.
+- **Memory:** a reply with the workout that leaves less than `LiveLogic.REPLY_FLOOR` free, or answers -402 / -403, is dropped first thing in its callback; no more looks (`noLooks`), "Phone change not shown" once. A write is still confirmed by its 200.
 
 ### Drafts
 
@@ -394,7 +397,7 @@ Hooks (only these):
 | `runPendingStep` around `runPendingStepBody` | 3 projection, 4 routine commit, 5 journal commit |
 | `applyRoutineSync` in `advanceRoutineSync` | 6 |
 | `SessionController.advanceFinalization` around `advanceFinalizationBody`, and the `saveRecording()` call | 10, 11 |
-| `LiveLink`: checking and mapping a live reply, finding and sending sets, the reply to sent sets | 13, 14, 15; after one the workout resumes with the link off |
+| `LiveLink`: checking and mapping a live reply, finding and sending sets, the reply to sent sets; `LiveReceive`: a step of taking a reply over | 13, 14, 15, 16; after one the workout resumes with the link off |
 
 Step 1 is no longer written (the name stays for crumbs left by older versions); 2 and 3 cover the sync replies. Step 12 (history) is reserved, unused. `Breadcrumb.at(week, day)` runs when a day request goes out (memory only). `NextSetApp.onStop` calls `leave`. Never add hooks to onTick, rest/alert code, the set-logging press or `updateDraft`.
 

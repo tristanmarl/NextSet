@@ -157,7 +157,12 @@ class ExerciseView extends WatchUi.View {
             dc.drawText(dc.getWidth() / 2, hrY, UiFormat.captionFont(), hint as String,
                 Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         } else {
-            UiFormat.drawHrRow(dc, hrY, _message);
+            var note = _message == null ? getApp().phoneText(shown["entryId"] as String) : null;
+            if (note == null) {
+                UiFormat.drawHrRow(dc, hrY, _message);
+            } else {
+                UiFormat.drawNote(dc, hrY, note as String);
+            }
         }
 
         var timed = Model.sameString(loadType, "timed");

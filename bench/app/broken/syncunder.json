@@ -1,0 +1,12 @@
+{
+    "about": "A phone change is taken over while the set editor is open. Check 9 must fail.",
+    "scenario": "sync-editor",
+    "check": "9",
+    "patches": [
+        {
+            "file": "LiveLink.mc",
+            "old": "        var ready = _sync.applyScreen() && !_host.hasRunningTimed() &&\n",
+            "new": "        var ready = !_host.hasRunningTimed() &&\n"
+        }
+    ]
+}

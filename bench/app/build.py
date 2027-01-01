@@ -139,6 +139,10 @@ def patches(port):
          "        _revs[domain + \".\" + target] = currentRevision + 1;\n        Bench.commit(domain);\n"
          "        return true;\n", 1,
          "Prints @commit for every stored record (one println more per save)."),
+        ("SessionController.mc", "    public function commitMerged(candidate as Dictionary) as Boolean {\n",
+         "    public function commitMerged(candidate as Dictionary) as Boolean {\n"
+         "        Bench.line(\"@mergecommit\", {});\n", 1,
+         "Tells the commit of a phone change from the commit of a press."),
         ("NextSetApp.mc", "Attention.vibrate(", "Bench.vibrate(", 5, "Prints @buzz for every vibration."),
     ]
 
@@ -181,7 +185,11 @@ def build(src, dst, broken, port):
         spec = os.path.join(HERE, "broken", broken + ".json")
         if not os.path.isfile(spec):
             sys.exit("no broken build named " + broken)
-        for patch in json.loads(read(spec))["patches"]:
+        patches_of_bug = json.loads(read(spec))["patches"]
+        # Unpatched it would pass for the bug that was not caught.
+        if not patches_of_bug:
+            sys.exit("broken/%s.json: the patch text is still open" % broken)
+        for patch in patches_of_bug:
             replace(os.path.join(source, patch["file"]), patch["old"], patch["new"], 1,
                     "broken/%s.json" % broken)
 

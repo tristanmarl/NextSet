@@ -811,8 +811,9 @@ module UploadLogic {
             var theirs = replied[id] as Dictionary?;
             var there = theirs != null;
             // A set added on the watch whose append may not have arrived is appended again.
-            if (record != null && !there && !(!warmup && slot >= planned &&
-                    Model.sameString((record as Array)[1], Liftosaur.LIVE_UNKNOWN))) {
+            if (record != null && !there && !(!warmup &&
+                    (Model.sameString((record as Array)[1], Liftosaur.LIVE_NEW) || (slot >= planned &&
+                    Model.sameString((record as Array)[1], Liftosaur.LIVE_UNKNOWN))))) {
                 // Removed on the phone: one unknown id rejects the whole batch.
                 lost = true;
                 continue;

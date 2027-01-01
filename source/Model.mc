@@ -963,7 +963,8 @@ module Model {
                     return false;
                 }
                 if (!inRange(savedSlot["restSec"], 0, MAX_REST_SEC, true) ||
-                    (savedSlot["amrap"] != null && !(savedSlot["amrap"] instanceof Boolean))) {
+                    (savedSlot["amrap"] != null && !(savedSlot["amrap"] instanceof Boolean)) ||
+                    (savedSlot["sid"] != null && !validNonblankText(savedSlot["sid"], 64))) {
                     return false;
                 }
                 if (savedSlot["draft"] != null && !validSavedDraft(type, savedSlot["draft"])) {
@@ -1023,6 +1024,7 @@ module Model {
             if ((!history && !(slot["draft"] instanceof Dictionary)) ||
                 (slot["draft"] != null && !validSavedDraft(exercise["loadType"], slot["draft"])) ||
                 !inRange(slot["restSec"], 0, MAX_REST_SEC, true) ||
+                (slot["sid"] != null && !validNonblankText(slot["sid"], 64)) ||
                 (slot["completed"] != null &&
                     !validCompletedSet(exercise["loadType"], slot["completed"], WARMUP_BASE + w))) {
                 return false;
@@ -1070,6 +1072,15 @@ module Model {
         if (alerted != null && !(alerted instanceof Boolean)) {
             return false;
         }
+        // The values the lifter changed on this very set (SessionLogic.updateDraft).
+        var ownLoad = values["ownLoad"];
+        var ownReps = values["ownReps"];
+        if (ownLoad != null && !(ownLoad instanceof Boolean)) {
+            return false;
+        }
+        if (ownReps != null && !(ownReps instanceof Boolean)) {
+            return false;
+        }
         if (sameString(type, "weight") || sameString(type, "assistance")) {
             return duration == null;
         }
@@ -1090,7 +1101,8 @@ module Model {
         var active = set["activeSec"];
         var rpe = set["rpe10"];
         var left = set["durationLeftSec"];
-        if (set["slot"] != slot) {
+        var phone = set["phone"];
+        if (set["slot"] != slot || (phone != null && !(phone instanceof Boolean))) {
             return false;
         }
         if (!(sequence instanceof Number && sequence >= 1)) {
