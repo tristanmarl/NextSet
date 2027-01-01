@@ -27,12 +27,16 @@ module Breadcrumb {
     const STEP_FINALIZE = 10;
     const STEP_FIT_SAVE = 11;
     const STEP_HISTORY = 12;
+    const STEP_LIVE_OPEN = 13;
+    const STEP_LIVE_SEND = 14;
+    const STEP_LIVE_REPLY = 15;
 
     // What must not start by itself after a crash (see hold).
     const HOLD_NONE = 0;
     const HOLD_SYNC = 1;
     const HOLD_UPLOAD = 2;
     const HOLD_FINALIZE = 3;
+    const HOLD_LIVE = 4;
 
     // Day being requested; set in memory only (no storage) when a day request goes out.
     var week = 0;
@@ -81,6 +85,7 @@ module Breadcrumb {
         }
         if (purpose.equals(Liftosaur.REQ_UPLOAD_PREVIEW) || purpose.equals(Liftosaur.REQ_UPLOAD_HISTORY) ||
             purpose.equals(Liftosaur.REQ_UPLOAD_START) ||
+            purpose.equals(Liftosaur.REQ_UPLOAD_CURRENT) ||
             purpose.equals(Liftosaur.REQ_UPLOAD_RESUME_SETS)) {
             return STEP_UPLOAD_START;
         }
@@ -108,6 +113,9 @@ module Breadcrumb {
             case STEP_FINALIZE: return "workout save";
             case STEP_FIT_SAVE: return "FIT save";
             case STEP_HISTORY: return "history";
+            case STEP_LIVE_OPEN: return "live start";
+            case STEP_LIVE_SEND: return "live send";
+            case STEP_LIVE_REPLY: return "live reply";
         }
         return "step " + step.toString();
     }
@@ -175,6 +183,9 @@ module Breadcrumb {
         }
         if (step <= STEP_UPLOAD_FINISH) {
             return HOLD_UPLOAD;
+        }
+        if (step >= STEP_LIVE_OPEN && step <= STEP_LIVE_REPLY) {
+            return HOLD_LIVE;
         }
         return step == STEP_FINALIZE ? HOLD_FINALIZE : HOLD_NONE;
     }

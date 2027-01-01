@@ -23,9 +23,16 @@ module FinishGuard {
 // and sets so far.
 class FinishChoiceView extends WatchUi.View {
     public var selected as Number = FinishLogic.RESUME;
+    // Why the screen opened by itself, instead of the time and sets.
+    private var _caption as String? = null;
 
     public function initialize() {
         View.initialize();
+    }
+
+    public function phoneEnded(deleted as Boolean) as Void {
+        selected = deleted ? FinishLogic.DISCARD : FinishLogic.SAVE;
+        _caption = deleted ? "Discarded on phone" : "Finished on phone";
     }
 
     public function onUpdate(dc as Dc) as Void {
@@ -40,8 +47,10 @@ class FinishChoiceView extends WatchUi.View {
         var h = dc.getHeight();
         UiFormat.drawTitle(dc, "Workout", h * 20 / 100);
         var sets = stats["sets"] as Number;
-        dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_BLACK);
-        dc.drawText(dc.getWidth() / 2, h * 33 / 100, UiFormat.captionFont(),
+        dc.setColor(_caption == null ? Graphics.COLOR_LT_GRAY : Graphics.COLOR_WHITE,
+            Graphics.COLOR_BLACK);
+        dc.drawText(dc.getWidth() / 2, h * 33 / 100, UiFormat.captionFont(), _caption != null ?
+            _caption as String :
             UiFormat.clockText(stats["elapsedSec"] as Number) + " · " + UiFormat.plural(sets, "set"),
             Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         var font = Graphics.FONT_MEDIUM;

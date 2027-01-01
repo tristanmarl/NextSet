@@ -1,0 +1,12 @@
+{
+    "about": "Live sending finds nothing to send. Check 8 must fail.",
+    "scenario": "live",
+    "check": "8",
+    "patches": [
+        {
+            "file": "LiveLogic.mc",
+            "old": "                    result.add(key);\n",
+            "new": ""
+        }
+    ]
+}

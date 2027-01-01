@@ -212,7 +212,7 @@ for the app and about the same for the harness.
 ## Step 1: send sets
 
 1. **START** creates the workout exactly as today. The link begins at the first quiet moment.
-2. **A set is logged.** After 2 s, outside alerts (R5) and with no question open for that set, everything
+2. **A set is logged.** After 3 s (logging vibrates), outside alerts (R5) and with no question open for that set, everything
    that differs goes out in one `POST /workout/sets`. Weight or reps are left out when the lifter did not
    change that value, the last reply had the same target as the watch, **and** the set has never been logged
    before. Then a value typed on the phone wins over the plan. In every other case they are sent, as today.
@@ -236,6 +236,29 @@ for the app and about the same for the harness.
 | Another workout is open in Liftosaur | Same program, week and day: join it. Any other: back to `waiting`, next try during a later rest, 5 minutes apart at the least. Only the short refusal is loaded, not the preview again |
 | Not enough memory for a reply | Back to `waiting`; everything goes at the end |
 | NextSet crashes in a live step | The workout resumes with the link off (`Breadcrumb.hold`) |
+
+### How step 1 is built
+
+Settled 2027-01-01, where it differs from the text above it counts:
+
+- **The stored session does not change.** The set ids live only in the record `live`; `sid` in the session comes with
+  step 2, when a merge needs it. A session written with the setting on is the same as one written with it off.
+- **Values are always sent**, as in today's upload. Leaving out what the lifter did not change (typed values, journey
+  13) comes with step 2, which also shows them.
+- An older upload that still waits goes first, and NextSet does not retry it during a workout. When the phone comes
+  back only after START, this workout is therefore not sent live; both go up in order at the end.
+- The setting offers Off and Send sets. Send and receive is added with step 2.
+
+Record `live`, one plain key like `ckpt`: `{"id": session id, "state", "startTime": ms, "reason": String or null,
+"sets": {key: [set id, confirmed text or null]}}`. `key` is the session's `entryId`, `|` and the slot number (warmups from
+`Model.WARMUP_BASE`). The confirmed text is null as long as nothing was sent for that set.
+
+| Part | Files | Needs |
+| --- | --- | --- |
+| **1a Foundation** | `LiveLogic.mc`; `live` in `Store`; setting `liveSync` in `Prefs`; `UploadLogic.mapLive` and its job fields in `Model` | – |
+| **1b Link** | `LiveLink.mc`, hooks in `LiftosaurSync` and `SessionController`, joining, discard, Diagnostics with reply times | 1a |
+| **1c Bench** | The Send, Crash and journey scenarios of step 1, a broken build per new check | 1a; runs with 1b |
+| **1d Endings** | Finished on the phone, check after the finish | 1b |
 
 ### Joining a workout started on the phone
 
@@ -407,7 +430,7 @@ phone does.
 | Watchdog per step | 75 % on fr255s, the limit used today | `scripts/watchdog.sh` with new steps: build request, reduce reply, merge, save |
 | Free memory before a live request | `SYNC_NEED_DAY` (110 KB) | Existing guard. Free memory **during** a workout on a 512 KB watch: to measure |
 | Extra saves per set | One write of the small key `live` | Commit counter in the bench |
-| Transfer time and battery | To measure on the FR965 | Gate 0. If a normal reply takes longer than a short rest, only step 1 is worth building until Liftosaur offers a short reply |
+| Transfer time and battery | To measure on the FR965 | Gate 5. If a normal reply takes longer than a short rest, only step 1 is offered until Liftosaur has a short reply |
 
 ## Test harness
 
@@ -463,7 +486,7 @@ own account and key, so no real key is ever involved.
 | 3 Scenarios | The table below, on fr965 | before a merge |
 | 4 Random runs | Seeded random lifter, phone and faults. A failure prints its seed and is then shortened by leaving out steps | an hour, once saving or upload is rebuilt |
 | 5 Budgets | Watchdog and memory with the largest workout | before a release |
-| 6 Watch | Beta app on the FR965 with a separate Liftosaur program, so progression of the real one is untouched | each gate |
+| 6 Watch | Beta app on the FR965 with a separate Liftosaur program, so progression of the real one is untouched | gate 5 |
 
 ### Scenarios
 
@@ -504,21 +527,25 @@ and phone.
 
 ## Release gates
 
-The live workout goes into the store with 0.9.0 (decided 2026-12-31). The finished fixes, among them the upload
-reminder, the round weight steps, the fix for days with 60 sets and the check for the same day twice, go out
-before it as 0.8.0. Every step gets its own branch and is merged before the next starts; until the release every
-gate runs in the beta app.
+The live workout goes into the store with 0.9.0 (decided 2026-12-31). 0.8.0 is finished but not released (decided
+2027-01-01): its fixes, among them the upload reminder, the round weight steps, the fix for days with 60 sets and
+the check for the same day twice, go out with 0.9.0. Every step gets its own branch and is merged before the next starts; gates 2 to
+4 are passed in the simulator. Real workouts come once, in the beta app, when all three steps are built (decided
+2027-01-01).
 
 | Gate | Work | Done when |
 | --- | --- | --- |
 | **0 Facts** | Done in the simulator: reach the local server, DELETE with a body. Open: the same DELETE on the FR965; time, battery and free memory for about 20 replies on the FR965; how long the phone app takes to show a watch set while open, in the background and locked, and whether it alerts | All "to measure" entries have numbers |
 | **1 Harness** | Levels 2 to 5 against today's app plus the fixes listed above; recordings for check 7 | Green, or its findings fixed; every broken build is caught |
-| **2 Send** | Step 1 in the beta app | Scenarios and one overnight run green; five real workouts match in Liftosaur |
-| **3 Take over, dry run** | Step 2 in the beta app: the merge runs but only notes in Diagnostics what it would change | Its notes match what was done on the phone in five workouts |
-| **4 Take over** | Step 2 for real, beta app | As gate 2 |
-| **5 Exercises** | Step 3, beta app | As gate 2 |
+| **2 Send** | Step 1 | Scenarios and merge checks green |
+| **3 Take over** | Step 2 | As gate 2 |
+| **4 Exercises** | Step 3 | As gate 2, and once an hour of random runs over all three steps, with the phone's changes in them |
+| **5 Real workouts** | All three steps in the beta app on the FR965, with the open points of gate 0 | Five workouts match in Liftosaur and on the watch; "to measure" has numbers |
 | **6 Release 0.9.0** | All of it in the store, setting off by default | The usual release checks; with the setting off, check 7 is green on all three test watches |
 | **7 Send by default** | A later version | Four weeks without a related report or crash |
+
+Gate 0 holds up no step; its numbers come from Diagnostics at gate 5. Until then it is not known how long a reply
+takes on a real watch. If it turns out longer than a short rest, 0.9.0 offers only "Send sets" at first.
 
 If a gate fails or takes too long, 0.9.0 can still go out with the steps that passed. The setting then offers
 fewer choices, and nothing has to be taken out.

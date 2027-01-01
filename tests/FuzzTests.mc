@@ -883,4 +883,30 @@ module FuzzTests {
         logger.debug("stored sweep cases: " + n.toString() + ", accepted " + accepted.toString());
         return WorkoutTests.check(logger, Fuzz.failures == 0, "no single field value crashes the stored-record consumers (" + Fuzz.failures.toString() + ")");
     }
+
+    // The stored record of the live workout: whatever the validator accepts must be usable.
+    (:test)
+    function testFuzzLiveRecord(logger as Test.Logger) as Boolean {
+        Fuzz.failures = 0;
+        var value = LiveLogicTests.session("weight", "kg", 2);
+        var response = LiveLogicTests.reply("weight", "kg", false);
+        var live = LiveLogicTests.sent(value, LiveLogicTests.record(value, response));
+        var job = UploadLogic.makeJob(value) as Dictionary;
+        for (var i = 0; i < 60; i++) {
+            var seed = 21000 + i;
+            Fuzz.begin(seed);
+            var noisy = Fuzz.mutated(live, 1 + Fuzz.rand(3));
+            try {
+                Fuzz.go("LiveRecord");
+                if (LiveLogic.validRecord(noisy)) {
+                    var record = noisy as Dictionary;
+                    LiveLogic.body(value, record, LiveLogic.pending(value, record, []), {});
+                    UploadLogic.mapLive(job, response, LiveLogic.markDeleted(value, record));
+                }
+            } catch (ex) {
+                Fuzz.caught(logger, "live record", seed, ex);
+            }
+        }
+        return WorkoutTests.check(logger, Fuzz.failures == 0, "a stored live record never throws");
+    }
 }

@@ -1,0 +1,12 @@
+{
+    "about": "A set Liftosaur confirmed is never sent again, corrected or deleted. Check 8 must fail.",
+    "scenario": "live-edits",
+    "check": "8",
+    "patches": [
+        {
+            "file": "LiveLogic.mc",
+            "old": "                if (confirmed == null ? now.length() > 0 : !now.equals(confirmed)) {",
+            "new": "                if (confirmed == null && now.length() > 0) {"
+        }
+    ]
+}

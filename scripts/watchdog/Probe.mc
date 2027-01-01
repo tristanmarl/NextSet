@@ -50,6 +50,9 @@ class Probe {
     private var _set as Number = 0;
     private var _warmup as Number = 0;
     private var _items as Array = [];
+    private var _live as Dictionary? = null;
+    private var _keys as Array = [];
+    private var _sent as Dictionary = {};
     // The measurements to run (probe.py fills it in); empty = all.
     private const ONLY = [] as Array<Number>;
     // Percent of the budget to use up after a step (probe.py fills it in); 0 = measure exactly.
@@ -62,7 +65,8 @@ class Probe {
     // Watch mode. Job 0 and 1 are the seeds, then LIST once per round. Not in it: 41-43 (push views)
     // and 44 (close, which registers a background reminder).
     private const LIST = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-        23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 45] as Array<Number>;
+        23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 45,
+        46, 47, 48, 49, 50, 51, 52, 53, 54, 55] as Array<Number>;
     private var _k as Number = 0;
     private var _running as Boolean = false;
     private var _page as Number = 0;
@@ -187,8 +191,57 @@ class Probe {
             case 44: return ["noactive", "uploads4", "ctl", "close"];
             // 45 = upload: check the history reply
             case 45: return ["noactive", "oneupload", "ctl", "pump", "reply1", "answer", "map", "replypast", "answer"];
+            // 46 = live: check the start reply
+            case 46: return live(1);
+            // 47 = live: map the start reply
+            case 47: return live(2);
+            // 48 = live: find the sets to send
+            case 48: return live(3);
+            // 49 = live: build the body
+            case 49: return live(4);
+            // 50 = live: confirm after the sets reply
+            case 50: return live(5);
+            // 51 = live: mark deletions at Save
+            case 51: return live(6);
+            // 52 = live upload: read the record
+            case 52: return liveUpload(1);
+            // 53 = live upload: read the job
+            case 53: return liveUpload(2);
+            // 54 = live upload: map the start
+            case 54: return liveUpload(3);
+            // 55 = live upload: save and send
+            case 55: return liveUpload(4);
+            // 56 = phone finished: read the history
+            case 56: return phoneUpload(["replyfound", "answer", "map"]);
+            // 57 = phone finished: compare and done
+            case 57: return phoneUpload(["replyfound", "answer", "map", "map"]);
+            // 58 = upload: join the phone's workout
+            case 58: return phoneUpload(["nopast", "reply409", "reply1", "answer", "map"]);
         }
         return null;
+    }
+
+    // A full workout that was never sent, so every set is to go. n = steps of the link.
+    private function live(n as Number) as Array {
+        var q = ["fullactive", "ctl", "reply1"] as Array;
+        var steps = ["livecheck", "liveopen", "livepending", "livebody", "liveconfirm", "livesave"];
+        for (var i = 0; i < n; i++) { q.add(steps[i]); }
+        return q;
+    }
+
+    // The upload of that workout's job with its record; n = map steps after the start reply.
+    private function liveUpload(n as Number) as Array {
+        var q = ["noactive", "oneupload", "reply1", "liverecord", "ctl", "pump", "reply1", "answer", "map",
+            "nopast", "reply1", "answer"] as Array;
+        for (var i = 0; i < n; i++) { q.add("map"); }
+        return q;
+    }
+
+    // The upload of a linked job up to its history request, then the steps given.
+    private function phoneUpload(steps as Array) as Array {
+        var q = ["noactive", "oneupload", "linkjob", "ctl", "pump", "reply1", "answer", "map"] as Array;
+        q.addAll(steps);
+        return q;
     }
 
     // The upload of one job: preview reply (web), its step, start reply, its step, sets reply with
@@ -244,6 +297,9 @@ class Probe {
         _reply = null;
         _routine = null;
         _items = [];
+        _live = null;
+        _keys = [];
+        _sent = {};
         _d = 1;
         _set = 0;
         _warmup = 0;
@@ -400,7 +456,10 @@ class Probe {
         32 => "upload_preview -> null null", 33 => "upload_history null",
         34 => "upload_start -> null null", 35 => "upload_sets null", 36 => "upload_finish null",
         37 => "upload_finish -> sync_next null", 38 => "4", 39 => "true", 40 => "3 false",
-        45 => "upload_history -> upload_start null"
+        45 => "upload_history -> upload_start null", 46 => "true", 47 => "60 sets", 48 => "60 to send",
+        49 => "30 rows", 50 => "confirmed", 51 => "marked", 52 => "null null", 53 => "null null",
+        54 => "null null", 55 => "upload_sets null", 56 => "null null", 57 => "sync_next null",
+        58 => "upload_start null"
     } as Dictionary<Number, String>;
 
     // From onStop: leaving is not a crash.
@@ -609,6 +668,15 @@ class Probe {
             return "";
         }
         if (code.equals("check")) { return Catalog.checkReply(_reply).toString(); }
+        if (code.equals("liverecord")) {
+            // Of the full workout, as the record of the queued job; nothing was sent.
+            var full = (Application.Storage.getValue("probe.active") as Dictionary)["payload"] as Dictionary;
+            var record = LiveLogic.open(full, _reply, Liftosaur.LIVE_OPEN) as Dictionary;
+            record["id"] = "session-1";
+            _reply = null;
+            new Store().saveLive(record);
+            return "";
+        }
         if (code.equals("project")) {
             _routine = Catalog.projectChecked(_reply, 1, _d);
             _reply = null;
@@ -696,6 +764,25 @@ class Probe {
                 ["session-1", "session-2", "session-3", "session-4"]}});
             return "";
         }
+        if (code.equals("linkjob")) {
+            var job = raw("upload.session-1") as Dictionary;
+            var payload = job["payload"] as Dictionary;
+            payload["linked"] = true;
+            put("upload.session-1", job);
+            return "";
+        }
+        if (code.equals("replyfound")) {
+            // The record of that workout: every exercise with a set less, each set in its own group.
+            var job = (raw("upload.session-1") as Dictionary)["payload"] as Dictionary;
+            var lines = "2026-09-30 / program: \"P\" / dayName: \"D\" / week: 1 / dayInWeek: 1 / exercises: {";
+            for (var i = 0; i < EX; i++) {
+                lines += "\n  Bent Over Barbell Row Wide " + i + " / ";
+                for (var s = 1; s < SETS; s++) { lines += (s > 1 ? ", " : "") + "1x" + (10 + s) + " 60kg @8"; }
+                lines += " / warmup: 1x5 20kg, 1x3 40kg / target: 5x10 60kg 120s";
+            }
+            _reply = {"data" => {"records" => [{"id" => job["startTime"], "text" => lines + "\n}"}]}};
+            return "";
+        }
         if (code.equals("close")) {
             getApp().probeClose();
             return "reminder " + (Application.Storage.getValue("remind.until") != null);
@@ -733,6 +820,38 @@ class Probe {
             if (!c.hasPendingFinalization()) { return "nothing pending"; }
             return "advanced " + c.advanceFinalization() + " " + c.errorMessage() + " pending " + c.hasPendingFinalization();
         }
+        var store = new Store();
+        if (code.equals("livecheck")) { return Model.validLiftosaurWorkout(_reply).toString(); }
+        if (code.equals("liveopen")) {
+            _live = LiveLogic.open(c.session(), _reply, Liftosaur.LIVE_OPEN);
+            _reply = null;
+            store.saveLive(_live as Dictionary);
+            return (_live["sets"] as Dictionary).size() + " sets";
+        }
+        if (code.equals("livepending")) {
+            _keys = LiveLogic.pending(c.session(), _live as Dictionary, []);
+            return _keys.size() + " to send";
+        }
+        if (code.equals("livebody")) {
+            _keys = _keys.slice(0, 30);
+            _sent = {};
+            return (LiveLogic.body(c.session(), _live as Dictionary, _keys, _sent)["sets"] as Array).size() + " rows";
+        }
+        if (code.equals("liveconfirm")) {
+            store.saveLive(LiveLogic.confirm(_live as Dictionary, _sent));
+            return "confirmed";
+        }
+        if (code.equals("livesave")) {
+            // Every set confirmed: the most to look at.
+            var id = c.session()["id"] as String;
+            var texts = {};
+            var keys = (_live["sets"] as Dictionary).keys();
+            for (var i = 0; i < keys.size(); i++) { texts[keys[i]] = "10|6000|||"; }
+            _live = null;
+            var record = LiveLogic.confirm(store.loadLive(id) as Dictionary, texts);
+            store.saveLive(LiveLogic.markDeleted(c.session(), record));
+            return "marked";
+        }
         var sync = c.liftosaurSync();
         if (code.equals("pump")) { c.retryUploads(); return sync.requestPurpose() + " " + c.errorMessage(); }
         if (code.equals("answer")) {
@@ -743,6 +862,10 @@ class Probe {
         }
         if (code.equals("nopast")) {
             sync.onApiReply(200, {"data" => {"records" => []}}, sync.requestNumber());
+            return sync.requestPurpose() + "";
+        }
+        if (code.equals("reply409")) {
+            sync.onApiReply(409, {"error" => {"code" => "workout_already_active"}}, sync.requestNumber());
             return sync.requestPurpose() + "";
         }
         if (code.equals("replypast")) {

@@ -1,0 +1,12 @@
+{
+    "about": "The live link sends 2 s after a logged set, too close to its vibration. Check 5 must fail.",
+    "scenario": "live",
+    "check": "5",
+    "patches": [
+        {
+            "file": "LiveLogic.mc",
+            "old": "    const AFTER_COMMIT_MS = 3200;\n",
+            "new": "    const AFTER_COMMIT_MS = 2000;\n"
+        }
+    ]
+}

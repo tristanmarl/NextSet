@@ -6,6 +6,7 @@ import { scenarios } from "../scenarios";
 import type { Scenario } from "../scenarios/types";
 import { applyFault, Faults } from "./faults";
 import { judge } from "./judge";
+import { compareOpen } from "./live";
 import { randomScenario } from "./random";
 import { parse } from "./lines";
 import { record } from "./recording";
@@ -23,21 +24,24 @@ type Run = {
   faults: Faults;
   log: any[];
   done: Map<string, Promise<unknown>>;
+  // What was wrong at each "shows" step, null when nothing was.
+  looks: (string | null)[];
 };
 let run: Run | undefined;
 
 const json = (value: unknown, status = 200) => Response.json(value, { status });
 const failed = (error: string, status = 400) => json({ ok: false, error }, status);
 
-// "random-17" is made from its seed.
+// "random-17" is made from its seed, "random-17-live" is the same run with the live workout on.
 function find(name: string, without: number[]) {
-  const seed = /^random-(\d+)$/.exec(name);
+  const seed = /^random-(\d+)(-live)?$/.exec(name);
   if (!seed) {
     return { scenario: scenarios.find((s) => s.name === name) };
   }
   const { steps, optional, ...random } = randomScenario(Number(seed[1]));
   const left = new Set(without.filter((i) => optional.includes(i)));
-  return { scenario: { ...random, steps: steps.filter((_, i) => !left.has(i)) }, optional };
+  const live = seed[2] ? { name, prefs: { liveSync: 1 } } : {};
+  return { scenario: { ...random, ...live, steps: steps.filter((_, i) => !left.has(i)) }, optional };
 }
 
 async function newRun(name: string, without: number[] = []): Promise<Response> {
@@ -52,8 +56,27 @@ async function newRun(name: string, without: number[] = []): Promise<Response> {
     faults: new Faults(),
     log: [],
     done: new Map(),
+    looks: [],
   };
   return json({ run: run.id, device: scenario.device ?? null, optional });
+}
+
+// How long the open workout may take to show what the watch has: "within seconds", with the app's
+// 2 s and the 3 s around an alert. The robot gives a step 20 s.
+const LOOK_MS = Number(process.env.BENCH_LOOK_MS || 12000);
+
+async function look(current: Run, what: any): Promise<void> {
+  const until = Date.now() + LOOK_MS;
+  let problem: string | null;
+  for (;;) {
+    const { workout } = await current.world.api("GET", "/workout/current");
+    problem = compareOpen(workout, what, current.world.phoneSets());
+    if (!problem || Date.now() >= until) {
+      break;
+    }
+    await Bun.sleep(250);
+  }
+  current.looks.push(problem);
 }
 
 async function act(current: Run, [name, ...args]: any[]): Promise<unknown> {
@@ -62,6 +85,9 @@ async function act(current: Run, [name, ...args]: any[]): Promise<unknown> {
       current.faults.add(args[0], args[1], args[2]);
     } else if (name === "gone") {
       current.faults.cut(args[0]);
+    } else if (name === "shows") {
+      // Never an error: the run goes on, check 8 reports it.
+      await look(current, args[0]);
     } else if (name === "back") {
       current.faults.back();
     } else {
@@ -146,7 +172,7 @@ async function serve(request: Request): Promise<Response> {
         ? await replay(output, current.log, current.world, await createWorld(current.scenario.world))
         : undefined;
       return json(
-        judge(output, current.log, state, expect, current.faults.unused(), recorded(current.scenario), replayed)
+        judge(output, current.log, state, expect, current.faults.unused(), recorded(current.scenario), replayed, current.looks)
       );
     }
     case "POST /_bench/recording":

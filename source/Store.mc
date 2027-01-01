@@ -974,6 +974,90 @@ class Store {
         }
     }
 
+    // The live link's record: a small key of its own like "ckpt". Failures are ignored: without it
+    // every set is sent again.
+    public function saveLive(record as Dictionary) as Void {
+        try {
+            writeKey("live", record);
+        } catch (error) {
+            // As if nothing was confirmed.
+        }
+    }
+
+    // The validated record of this session, else null.
+    public function loadLive(sessionId as String) as Dictionary? {
+        var raw = null;
+        try {
+            raw = readKey("live");
+        } catch (error) {
+            return null;
+        }
+        return LiveLogic.validRecord(raw) && Model.sameString((raw as Dictionary)["id"], sessionId) ?
+            raw as Dictionary : null;
+    }
+
+    // The validated record of any session: a discard outlives its workout.
+    public function loadAnyLive() as Dictionary? {
+        var raw = null;
+        try {
+            raw = readKey("live");
+        } catch (error) {
+            return null;
+        }
+        return LiveLogic.validRecord(raw) ? raw as Dictionary : null;
+    }
+
+    public function clearLive() as Void {
+        try {
+            removeKey("live");
+        } catch (error) {
+            // Another session's id: never loaded for the next one.
+        }
+    }
+
+    // [session id, Liftosaur's start time]: the live workout to look at again at the next launch.
+    public function saveLiveCheck(sessionId as String, startTime as Long) as Void {
+        try {
+            writeKey("liveCheck", [sessionId, startTime]);
+        } catch (error) {
+            // No second look.
+        }
+    }
+
+    public function loadLiveCheck() as Array? {
+        var raw = null;
+        try {
+            raw = readKey("liveCheck");
+        } catch (error) {
+            return null;
+        }
+        return raw instanceof Array && (raw as Array).size() == 2 && Model.validId((raw as Array)[0]) &&
+            Model.validEpochMillis((raw as Array)[1]) ? raw as Array : null;
+    }
+
+    public function clearLiveCheck(sessionId as String) as Void {
+        var check = loadLiveCheck();
+        if (check == null || !Model.sameString((check as Array)[0], sessionId)) {
+            return;
+        }
+        try {
+            removeKey("liveCheck");
+        } catch (error) {
+            // Looked at once more.
+        }
+    }
+
+    // The stored history of this workout, else null.
+    public function loadHistory(sessionId as String) as Dictionary? {
+        for (var i = 0; i < 4; i++) {
+            var summary = peekSession("history" + i.toString());
+            if (summary != null && Model.sameString((summary as Dictionary)["id"], sessionId)) {
+                return loadPair("history" + i.toString());
+            }
+        }
+        return null;
+    }
+
     public function loadCheckpoint(sessionId as String) as Number? {
         var raw = null;
         try {

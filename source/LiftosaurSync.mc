@@ -49,6 +49,9 @@ class LiftosaurSync {
     // nearest due time (System.getTimer ms, null = not waiting).
     private var _timer as Timer.Timer? = null;
     private var _requestDue as Number? = null;
+    private var _liveDue as Number? = null;
+    // The live workout's link; it uses this object's request slot and timer.
+    private var _live as LiveLink? = null;
     private var _asyncDue as Number? = null;
     private var _retryDue as Number? = null;
     private var _retryDropped as Boolean = false;
@@ -108,10 +111,167 @@ class LiftosaurSync {
     const STAGE_ROUTINE = 1;
     const STAGE_JOURNAL = 2;
     const STAGE_PROJECT = 3;
+    const LIVE_SENT = 0;
+    const LIVE_BUSY = 1;
+    const LIVE_LATER = 2;
+    const LIVE_NO_KEY = 3;
+    const LIVE_TIMEOUT_MS = 30000;
+    // A live workout's upload is mapped in steps: its record, the job, the mapping, the save.
+    private var _mapLive as Dictionary? = null;
+    private var _mapLiveRead as Boolean = false;
+    private var _mapJob as Dictionary? = null;
+    private var _mapResult as Dictionary? = null;
+    // The workout of _missingNote, whose summary shows it.
+    private var _missingId as String? = null;
+    private var _missingNote as String? = null;
+    // Tests only: what showPhoneEnded was asked to show, and whether another screen is open.
+    private var _fakeEnded as Array = [] as Array;
+    private var _fakeScreenTaken as Boolean = false;
 
     public function initialize(store as Store, host as SessionController) {
         _store = store;
         _host = host;
+        _live = new LiveLink(self, store, host);
+    }
+
+    public function live() as LiveLink {
+        return _live as LiveLink;
+    }
+
+    // ---- What the link borrows ----
+
+    public function liveAt(due as Number) as Void {
+        _liveDue = due;
+        arm();
+    }
+
+    public function liveScheduled() as Boolean {
+        return _liveDue != null;
+    }
+
+    // For tests: when the link runs next.
+    public function liveDue() as Number? {
+        return _liveDue;
+    }
+
+    public function liveRequestOpen() as Boolean {
+        return _requestInFlight && isLiveRequest(_responsePurpose);
+    }
+
+    public function closeLive() as Void {
+        if (liveRequestOpen()) {
+            closeRequest();
+        }
+    }
+
+    // Whether a live request may go now: nothing else is out or under way, and no older upload
+    // still has work to do or may have its workout open in Liftosaur. sessionId: the running
+    // workout's, null for a discard, which goes before the uploads.
+    public function liveTurn(sessionId as String?) as Boolean {
+        if (busy() || _stage != STAGE_NONE || _routineSyncRunning) {
+            return false;
+        }
+        if (sessionId == null) {
+            return true;
+        }
+        if (_uploadRequested) {
+            return false;
+        }
+        var ids = _store.loadUploadQueue();
+        for (var i = 0; ids != null && i < ids.size(); i++) {
+            var job = _store.peekUpload(ids[i] as String);
+            if (job == null || Model.sameString(ids[i], sessionId)) {
+                continue;
+            }
+            var state = job["state"];
+            if (Model.sameString(state, Liftosaur.STATE_SETS) || Model.sameString(state, Liftosaur.STATE_FINISH)) {
+                return false;
+            }
+            var error = job["lastError"];
+            if (Model.sameString(state, Liftosaur.STATE_START) && ((error == null && !_uploadHeld) ||
+                    LiftosaurLogic.retryableError(error) || Model.sameString(error, Liftosaur.ERR_PROGRAM_CHANGED) ||
+                    Model.sameString(error, "http--402") || Model.sameString(error, "http--403"))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public function uploadQueued(sessionId as String) as Boolean {
+        var ids = _store.loadUploadQueue();
+        return ids != null && UploadLogic.containsString(ids, sessionId);
+    }
+
+    // Opens a live request. No error, notice or retry of the host or the upload changes here.
+    public function liveSend(purpose as String, method as Communications.HttpRequestMethod,
+                             path as String, params as Dictionary?, write as Boolean) as Number {
+        if (_requestInFlight) {
+            return LIVE_BUSY;
+        }
+        var key = liftosaurKey();
+        if (key == null) {
+            return LIVE_NO_KEY;
+        }
+        var small = Model.sameString(purpose, Liftosaur.REQ_LIVE_HISTORY) ||
+            Model.sameString(purpose, Liftosaur.REQ_LIVE_ENDED) ||
+            Model.sameString(purpose, Liftosaur.REQ_LIVE_VERIFY) ||
+            Model.sameString(purpose, Liftosaur.REQ_LIVE_DISCARD);
+        if (!_fake && (!online() ||
+                (!small && System.getSystemStats().freeMemory < LiftosaurLogic.SYNC_NEED_DAY))) {
+            return LIVE_LATER;
+        }
+        var shown = _host.errorCode();
+        var headers = apiHeaders(write);
+        _host.setErrorCode(shown);
+        if (headers == null) {
+            return LIVE_LATER;
+        }
+        return transmit("https://www.liftosaur.com/api/v1" + path, method, params, headers as Dictionary,
+            Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON, purpose, null) ? LIVE_SENT : LIVE_LATER;
+    }
+
+    // The discard is done or has to wait: the queue goes on.
+    public function liveDiscardDone() as Void {
+        scheduleAsyncWork();
+    }
+
+    // Resume / Save / Discard after the phone ended the workout; false while it cannot open.
+    public function showPhoneEnded(deleted as Boolean) as Boolean {
+        if (_fake) {
+            if (!_fakeScreenTaken) {
+                _fakeEnded.add(deleted);
+            }
+            return !_fakeScreenTaken;
+        }
+        return Navigator.phoneEnded(deleted);
+    }
+
+    public function fakeScreen(taken as Boolean) as Void {
+        _fakeScreenTaken = taken;
+    }
+
+    public function fakeEnded() as Array {
+        return _fakeEnded;
+    }
+
+    // Sets of a live workout that Liftosaur's record lacks (LiveLogic.missingSets).
+    public function noteMissing(sessionId as String, missing as Array) as Void {
+        if (missing.size() == 0) {
+            return;
+        }
+        _missingId = sessionId;
+        _missingNote = LiftosaurLogic.missingNotice(missing);
+        _uploadNote = _missingNote;
+        LiftosaurLogic.saveUploadProblem(LiftosaurLogic.missingDetail(missing));
+        WatchUi.requestUpdate();
+    }
+
+    public function missingNote(sessionId as Object?) as String? {
+        return Model.sameString(sessionId, _missingId) ? _missingNote : null;
+    }
+
+    private function isLiveRequest(purpose as String?) as Boolean {
+        return purpose != null && purpose.find("live_") == 0;
     }
 
     public function clearNotice() as Void {
@@ -161,7 +321,8 @@ class LiftosaurSync {
         if (_timer != null) {
             (_timer as Timer.Timer).stop();
         }
-        var delay = LiftosaurLogic.nextDelayMs([_requestDue, _asyncDue, _retryDue], System.getTimer());
+        var delay = LiftosaurLogic.nextDelayMs([_requestDue, _asyncDue, _retryDue, _liveDue],
+            System.getTimer());
         if (delay == null) {
             return;
         }
@@ -186,6 +347,10 @@ class LiftosaurSync {
         }
         if (LiftosaurLogic.isDue(_retryDue, now)) {
             retryNow();
+        }
+        if (LiftosaurLogic.isDue(_liveDue, now)) {
+            _liveDue = null;
+            (_live as LiveLink).run(now);
         }
         arm();
     }
@@ -253,6 +418,7 @@ class LiftosaurSync {
     // Read-only GET /programs/current; the result is shown from handleApiResponse.
     // Returns an error message, or null when the request started.
     public function testKey() as String? {
+        live().abandon();
         if (busy()) {
             return "Busy, try again";
         }
@@ -393,6 +559,7 @@ class LiftosaurSync {
             return true;
         }
         var upload = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_HISTORY) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_CURRENT) ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS) ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_FINISH);
@@ -414,7 +581,7 @@ class LiftosaurSync {
         var ticket = new RequestTicket(openRequest(purpose, uploadId), self);
         if (_fake) {
             _fakeTicket = ticket;
-            if (isWebhookRequest(purpose)) {
+            if (isWebhookRequest(purpose) || isLiveRequest(purpose)) {
                 _fakeRequest = {"url" => url, "headers" => headers, "body" => params,
                     "responseType" => responseType};
             }
@@ -547,6 +714,7 @@ class LiftosaurSync {
     // Settings → Test webhook: the same request, shown from handleApiResponse; hook.due is left
     // alone. Returns an error message, or null when the request started.
     public function testWebhook() as String? {
+        live().abandon();
         if (busy()) {
             return "Busy, try again";
         }
@@ -574,8 +742,8 @@ class LiftosaurSync {
 
     private function startRequestTimer(purpose as String) as Void {
         _requestDue = System.getTimer() + (Model.sameString(purpose, Liftosaur.REQ_KEY_TEST) ||
-            Model.sameString(purpose, Liftosaur.REQ_WEBHOOK_TEST) ?
-            LiftosaurLogic.KEY_TEST_TIMEOUT_MS : LiftosaurLogic.REQUEST_TIMEOUT_MS);
+            Model.sameString(purpose, Liftosaur.REQ_WEBHOOK_TEST) ? LiftosaurLogic.KEY_TEST_TIMEOUT_MS :
+            (isLiveRequest(purpose) ? LIVE_TIMEOUT_MS : LiftosaurLogic.REQUEST_TIMEOUT_MS));
         arm();
     }
 
@@ -987,6 +1155,7 @@ class LiftosaurSync {
     // At launch and after a saved workout. The first request goes out from the timer: these
     // callbacks have no room left to load a queued job.
     public function resumeUploads() as Void {
+        live().resume();
         _deferPump = true;
         restartUploads();
         _deferPump = false;
@@ -1132,6 +1301,7 @@ class LiftosaurSync {
     // The user's answer to "Already in Liftosaur": upload the workout all the same (it is not
     // checked again), or skip it. False: nothing changed.
     public function answerSameDay(id as String, add as Boolean) as Boolean {
+        live().abandon();
         if (busy() || !asksSameDay(id)) {
             return false;
         }
@@ -1165,6 +1335,7 @@ class LiftosaurSync {
     }
 
     private function dropUpload(id as String) as Boolean {
+        live().abandon();
         if (busy()) {
             return false;
         }
@@ -1172,6 +1343,7 @@ class LiftosaurSync {
         if (!_store.removeUploadFromQueue(id)) {
             return false;
         }
+        live().uploadGone(id);
         releaseUploadHold();
         _failedUploads = [];
         _uploadRequested = false;
@@ -1182,10 +1354,12 @@ class LiftosaurSync {
     }
 
     public function clearUploadQueue() as Boolean {
+        live().abandon();
         if (busy()) {
             return false;
         }
         _store.clearUploadQueue(true);
+        live().uploadGone(null);
         releaseUploadHold();
         _failedUploads = [];
         _uploadRequested = false;
@@ -1201,7 +1375,8 @@ class LiftosaurSync {
             return "Syncing…";
         }
         // The webhook is silent: Home and the summary stay usable while it is out.
-        return _uploadRequested && busy() && !isWebhookRequest(_responsePurpose) ?
+        return _uploadRequested && busy() && !isWebhookRequest(_responsePurpose) &&
+            !isLiveRequest(_responsePurpose) ?
             "Uploading…" : null;
     }
 
@@ -1238,10 +1413,17 @@ class LiftosaurSync {
         if (busy() || _stage != STAGE_NONE) {
             return;
         }
+        // A pending discard goes before everything else.
+        if (live().discardFirst()) {
+            return;
+        }
         if (_routineSyncRunning) {
             advanceRoutineSync();
         } else if (_uploadRequested) {
             advanceUploadQueue();
+        }
+        if (!busy()) {
+            live().idle();
         }
     }
 
@@ -1621,7 +1803,11 @@ class LiftosaurSync {
         }
         _notice = null;
         var state = job["state"] as String;
-        if (Model.sameString(state, Liftosaur.STATE_START)) {
+        if (Model.sameString(state, Liftosaur.STATE_START) && job["phoneDone"] == true) {
+            // Finished on the phone: the record is there, the program's day does not matter.
+            _previewProgram = null;
+            checkHistory(id, job as Dictionary);
+        } else if (Model.sameString(state, Liftosaur.STATE_START)) {
             // Non-mutating check first: never open a Liftosaur workout that cannot be filled.
             var routine = (job as Dictionary)["routine"] as Dictionary;
             var query = {"programId" => routine["programId"], "week" => routine["week"],
@@ -1754,9 +1940,13 @@ class LiftosaurSync {
             WatchUi.requestUpdate();
             return;
         }
+        live().uploadGone(id);
         _host.setErrorCode(Err.NONE);
         _notice = "Workout uploaded";
         noteMissed(job);
+        if (job["linked"] == true) {
+            _store.saveLiveCheck(id, UploadLogic.startOf(job));
+        }
         WatchUi.requestUpdate();
         // Runs once no job is left to try.
         if (!_routineSyncRunning) {
@@ -1791,12 +1981,85 @@ class LiftosaurSync {
                                     data as Object?) as Void {
         if (LiftosaurLogic.transportError(responseCode) != Err.NONE) {
             uploadFailed(responseCode, data, id, job, true);
-        } else if (responseCode >= 200 && responseCode < 300 &&
-            UploadLogic.sameDayRecorded(job, _previewProgram, responseBody(data))) {
+            return;
+        }
+        var ok = responseCode >= 200 && responseCode < 300;
+        // A live workout with a record already: the phone finished it. Nothing is added, but it is
+        // compared first, in steps of its own.
+        var text = ok && job["linked"] == true ?
+            LiveLogic.recordText(responseBody(data), UploadLogic.startOf(job)) : null;
+        if (text != null) {
+            _mapPurpose = Liftosaur.REQ_UPLOAD_HISTORY;
+            _mapUploadId = id;
+            _mapReply = text;
+            scheduleAsyncWork();
+        } else if (ok && UploadLogic.sameDayRecorded(job, _previewProgram, responseBody(data))) {
             markUploadStuck(id, job, Liftosaur.ERR_SAME_DAY, true);
         } else {
             startWorkout(id, job);
         }
+    }
+
+    // The watch's stored history is read in one callback, compared in the next.
+    private function comparePhoneRecord() as Void {
+        var id = _mapUploadId as String;
+        if (!_mapLiveRead) {
+            _mapLiveRead = true;
+            _mapJob = _store.loadHistory(id);
+            return;
+        }
+        var session = _mapJob;
+        var text = _mapReply as String;
+        _mapLiveRead = false;
+        _mapJob = null;
+        _mapPurpose = null;
+        _mapUploadId = null;
+        _mapReply = null;
+        var missing = session == null ? [] : LiveLogic.missingSets(session as Dictionary, text);
+        var job = _store.loadUpload(id);
+        if (job == null) {
+            _uploadRequested = false;
+            _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
+            WatchUi.requestUpdate();
+            return;
+        }
+        markUploadDone(id, job as Dictionary);
+        // Looked at already.
+        _store.clearLiveCheck(id);
+        noteMissing(id, missing);
+    }
+
+    // Started on the phone while the watch had no connection: the same day is joined, anything
+    // else blocks the upload.
+    private function joinAtUpload() as Void {
+        var id = _mapUploadId as String;
+        var reply = _mapReply;
+        _mapPurpose = null;
+        _mapUploadId = null;
+        _mapReply = null;
+        var job = _store.loadUpload(id);
+        if (job == null || _store.hasUnsupportedRecord() || _store.hasCorruptRecord()) {
+            _uploadRequested = false;
+            _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
+            WatchUi.requestUpdate();
+            return;
+        }
+        var start = reply == null ? null : UploadLogic.joinableStart(job as Dictionary, reply);
+        if (start == null) {
+            markUploadBlocked(id, job as Dictionary, Liftosaur.ERR_ALREADY_ACTIVE);
+            return;
+        }
+        var joined = SessionLogic.copyDictionary(job as Dictionary);
+        joined["joinedStart"] = start;
+        // No finish notes: they would replace those typed on the phone.
+        joined["live"] = true;
+        joined.remove("lastError");
+        if (!_store.saveUploadChecked(joined)) {
+            _uploadRequested = false;
+            _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
+            return;
+        }
+        startWorkout(id, joined);
     }
 
     private function startWorkout(id as String, job as Dictionary) as Void {
@@ -1809,6 +2072,17 @@ class LiftosaurSync {
 
     private function postUploadSets(id as String, job as Dictionary) as Void {
         var body = job["setsBody"];
+        // Everything was sent live: Liftosaur refuses an empty list.
+        if (body instanceof Dictionary && (body["sets"] as Array).size() == 0) {
+            var done = UploadLogic.setsDone(job);
+            done.remove("lastError");
+            if (!_store.saveUploadChecked(done)) {
+                _uploadRequested = false;
+                _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
+            }
+            scheduleAsyncWork();
+            return;
+        }
         if (!(body instanceof Dictionary) ||
             !makeApiRequest("/workout/sets", Communications.HTTP_REQUEST_METHOD_POST,
                 body as Dictionary, true, Liftosaur.REQ_UPLOAD_SETS, id)) {
@@ -1882,6 +2156,16 @@ class LiftosaurSync {
     public function handleApiResponse(purpose as String?, uploadId as String?,
                                       responseCode as Number,
                                       data as Dictionary or String or PersistedContent.Iterator or Null) as Void {
+        // No storage write in this callback: it may fall into a quiet time.
+        if (isLiveRequest(purpose)) {
+            _requestInFlight = false;
+            live().replied(purpose as String, responseCode, data);
+            // Work that waited for the request slot goes on.
+            if (_uploadRequested || _routineSyncRunning) {
+                scheduleAsyncWork();
+            }
+            return;
+        }
         Breadcrumb.enterForPurpose(purpose);
         handleApiResponseBody(purpose, uploadId, responseCode, data);
         Breadcrumb.leave();
@@ -1976,6 +2260,7 @@ class LiftosaurSync {
         // no reply: the writes are idempotent, so it is retried like a timeout.
         var needsBody = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW) ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_CURRENT) ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS);
         if ((ok && data == null && needsBody) || (responseCode == -400 && (needsBody ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS) ||
@@ -1986,6 +2271,7 @@ class LiftosaurSync {
         if (ok && uploadId != null && (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW) ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS) ||
+            Model.sameString(purpose, Liftosaur.REQ_UPLOAD_CURRENT) ||
             Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS))) {
             // Checking the reply and mapping the job onto it are too much for one callback. The
             // sets reply is not read, but as large (every set with its values): the job is saved
@@ -2008,6 +2294,12 @@ class LiftosaurSync {
             historyReplied(uploadId as String, job as Dictionary, responseCode, data);
             return;
         }
+        // No answer about the open workout: as without the question.
+        if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_CURRENT) && !ok &&
+            LiftosaurLogic.transportError(responseCode) == Err.NONE) {
+            markUploadBlocked(uploadId as String, job as Dictionary, Liftosaur.ERR_ALREADY_ACTIVE);
+            return;
+        }
         if ((Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
              Model.sameString(purpose, Liftosaur.REQ_UPLOAD_RESUME_SETS)) && responseCode == 409) {
             var code = errorCodeFrom(data);
@@ -2018,7 +2310,17 @@ class LiftosaurSync {
             if (code != null && Model.sameString(code, Liftosaur.ERR_ALREADY_ACTIVE)) {
                 // /workout/start with our program, week, day and startTime is answered with the
                 // live workout (200) when it is ours (lambda/utils/apiv1Workout.ts), so a 409 here
-                // is a different workout in progress: the upload waits (blocked).
+                // is a different workout in progress: the upload waits (blocked). A live one may be
+                // the same day started on the phone: that is asked first.
+                if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) && job["linked"] == true &&
+                    job["joinedStart"] == null) {
+                    if (!makeApiRequest("/workout/current", Communications.HTTP_REQUEST_METHOD_GET,
+                        null, false, Liftosaur.REQ_UPLOAD_CURRENT, uploadId)) {
+                        _uploadRequested = false;
+                        WatchUi.requestUpdate();
+                    }
+                    return;
+                }
                 markUploadBlocked(uploadId as String, job as Dictionary, code as String);
                 return;
             }
@@ -2042,13 +2344,50 @@ class LiftosaurSync {
     // the web callback (null: rejected), and the job is validated by its load.
     private function mapUploadReply() as Void {
         var purpose = _mapPurpose;
+        if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_HISTORY)) {
+            comparePhoneRecord();
+            return;
+        }
+        if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_CURRENT)) {
+            joinAtUpload();
+            return;
+        }
         var id = _mapUploadId as String;
         var reply = _mapReply;
+        var preview = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW);
+        // With a live record each part of this is a callback of its own: together they are too
+        // much for one (scripts/watchdog.sh).
+        if (!preview && !_mapLiveRead && !Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS)) {
+            _mapLiveRead = true;
+            _mapLive = _store.loadLive(id);
+            if (_mapLive != null) {
+                return;
+            }
+        }
+        var record = _mapLive;
+        var job = _mapJob != null ? _mapJob : _store.loadUpload(id);
+        var damaged = job == null || _store.hasUnsupportedRecord() || _store.hasCorruptRecord();
+        var result = _mapResult;
+        if (record != null && !damaged && result == null) {
+            if (_mapJob == null) {
+                _mapJob = job;
+                return;
+            }
+            result = reply == null ? null : UploadLogic.mapLive(job as Dictionary, reply, record);
+            if (result != null) {
+                _mapResult = result;
+                _mapReply = null;
+                return;
+            }
+        }
+        _mapLive = null;
+        _mapLiveRead = false;
+        _mapJob = null;
+        _mapResult = null;
         _mapPurpose = null;
         _mapUploadId = null;
         _mapReply = null;
-        var job = _store.loadUpload(id);
-        if (job == null || _store.hasUnsupportedRecord() || _store.hasCorruptRecord()) {
+        if (damaged) {
             _uploadRequested = false;
             _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
             WatchUi.requestUpdate();
@@ -2067,9 +2406,9 @@ class LiftosaurSync {
             pumpAsyncWork();
             return;
         }
-        var preview = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW);
-        var mapped = reply == null ? null :
-            UploadLogic.mapChecked(job as Dictionary, reply, !preview);
+        var mapped = record != null ? result : (reply == null ? null :
+            UploadLogic.mapChecked(job as Dictionary, reply, !preview));
+        record = null;
         _previewProgram = preview && mapped != null ?
             (UploadLogic.responseWorkout(reply) as Dictionary)["programName"] : null;
         reply = null;

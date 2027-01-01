@@ -6,4 +6,5 @@
     <property id="vibration" type="boolean">true</property>
     <property id="webhookUrl" type="string"></property>
     <property id="saveGarminActivity" type="boolean">true</property>
+    <property id="liveSync" type="number">0</property>
 </properties>

@@ -102,25 +102,17 @@ module UploadLogic {
                     !Model.inRange(performed["completedAt"], start, end, false)) {
                     continue;
                 }
-                var kg = timed || Model.sameString(type, "bodyweight") ? 0.0 :
-                    (load100 as Number) / 100.0;
                 var appendId = null;
                 if (i + 1 > (planned as Number)) {
                     appendId = appendIdFor((session["id"] as String) + "-" +
                         (exercise["entryId"] as String) + "-" + (i + 1).toString(), appendIds);
                 }
-                var activeSec = timed ? performed["durationSec"] : performed["activeSec"];
-                sets.add({
-                    "set" => i + 1,
-                    "reps" => reps,
-                    "kg" => kg,
-                    "rpe10" => performed["rpe10"],
-                    "timeLeftSec" => timed ? performed["durationLeftSec"] : null,
-                    "timeSec" => timed ? performed["durationSec"] : null,
-                    "activeSec" => activeSec,
-                    "completedAt" => performed["completedAt"],
-                    "appendId" => appendId
-                });
+                var row = jobRow(type, performed);
+                row["set"] = i + 1;
+                row["activeSec"] = timed ? performed["durationSec"] : performed["activeSec"];
+                row["completedAt"] = performed["completedAt"];
+                row["appendId"] = appendId;
+                sets.add(row);
             }
             var warmupRows = completedWarmupRows(exercise, type, start, end);
             // Logged warmups go up even when no working set of the exercise was logged.
@@ -163,6 +155,20 @@ module UploadLogic {
         return Model.validUpload(job) ? job : null;
     }
 
+    // The logged values of a set as a job row keeps them; also what live sending compares and sends.
+    function jobRow(type as String, performed as Dictionary) as Dictionary {
+        var timed = Model.sameString(type, "timed");
+        var load100 = performed["load100"];
+        var loaded = Model.sameString(type, "weight") || Model.sameString(type, "assistance");
+        return {
+            "reps" => timed ? 1 : performed["reps"],
+            "kg" => loaded && load100 instanceof Number ? (load100 as Number) / 100.0 : 0.0,
+            "rpe10" => performed["rpe10"],
+            "timeSec" => timed ? performed["durationSec"] : null,
+            "timeLeftSec" => timed ? performed["durationLeftSec"] : null
+        };
+    }
+
     // Completed, valid warmups of an exercise as job rows; "index" is the warmup position.
     function completedWarmupRows(exercise as Dictionary, type as String, start as Number,
                                  end as Number) as Array {
@@ -193,10 +199,29 @@ module UploadLogic {
         return rows;
     }
 
+    // The start time Liftosaur knows this workout by: the phone's for a joined one.
+    function startOf(job as Dictionary) as Long {
+        return (job["joinedStart"] != null ? job["joinedStart"] : job["startTime"]) as Long;
+    }
+
+    // The start time of the open workout (a validated /workout/current reply) when it is the job's
+    // day started on the phone, else null.
+    function joinableStart(job as Dictionary, reply as Object) as Long? {
+        var workout = responseWorkout(reply);
+        var routine = job["routine"] as Dictionary;
+        if (workout == null || !sameProgramDay(workout, routine["programId"], routine["name"],
+                routine["week"], routine["dayInWeek"])) {
+            return null;
+        }
+        var start = Model.epochMillis(workout["startTime"]);
+        return start != null && start >= (job["startTime"] as Long) - SAME_DAY_BEFORE_MS &&
+            start <= (job["endTime"] as Long) ? start : null;
+    }
+
     function startBody(job as Dictionary) as Dictionary {
         var routine = job["routine"] as Dictionary;
         return {"programId" => routine["programId"], "week" => routine["week"],
-            "dayInWeek" => routine["dayInWeek"], "startTime" => job["startTime"]};
+            "dayInWeek" => routine["dayInWeek"], "startTime" => startOf(job)};
     }
 
     // Before a workout is opened: the newest records that started before this one ended ("cursor"
@@ -219,7 +244,7 @@ module UploadLogic {
     function sameDayRecorded(job as Dictionary, programName as Object?, body as Dictionary?) as Boolean {
         var records = body == null ? null : body["records"];
         var routine = job["routine"] as Dictionary;
-        var start = job["startTime"] as Long;
+        var start = startOf(job);
         var end = job["endTime"] as Long;
         for (var i = 0; records instanceof Array && i < (records as Array).size(); i++) {
             var record = (records as Array)[i];
@@ -252,6 +277,12 @@ module UploadLogic {
     // seconds between the start and finish requests ("duration: 2s"). notes become a "//" line
     // above the history record, so they are sent only when there is something to report.
     function finishBody(job as Dictionary) as Dictionary {
+        var body = {"startTime" => startOf(job), "endTime" => job["endTime"],
+            "intervals" => [[startOf(job), job["endTime"]]]};
+        // Notes would replace those typed on the phone during a live workout.
+        if (job["live"] == true) {
+            return body;
+        }
         var notes = "";
         var substitutions = job["substitutions"] as Array;
         for (var i = 0; i < substitutions.size(); i++) {
@@ -264,8 +295,6 @@ module UploadLogic {
             notes += (notes.length() > 0 ? "; " : "") + "extra warmups: " +
                 ((extras as Array)[i] as String);
         }
-        var body = {"startTime" => job["startTime"], "endTime" => job["endTime"],
-            "intervals" => [[job["startTime"], job["endTime"]]]};
         if (notes.length() > 0) {
             body["notes"] = capNotes(notes);
         }
@@ -472,34 +501,55 @@ module UploadLogic {
     // Model.validLiftosaurWorkout (the sync checks it in the web callback and maps it in the
     // next one). The result is validated; null when the job does not fit the workout.
     function mapChecked(job as Dictionary, reply as Object?, exactStart as Boolean) as Dictionary? {
-        var workout = responseWorkout(reply);
-        if (workout == null ||
-            !(Model.sameString(job["state"], Liftosaur.STATE_START) ||
-                Model.sameString(job["state"], Liftosaur.STATE_SETS) ||
-                Model.sameString(job["state"], Liftosaur.STATE_FINISH))) {
-            return null;
-        }
-        var routine = job["routine"] as Dictionary;
+        return mapJob(job, reply, exactStart, null);
+    }
+
+    function sameProgramDay(workout as Dictionary, programId as Object?, name as Object?,
+                            week as Object?, dayInWeek as Object?) as Boolean {
         var day = workout["dayData"] as Dictionary;
-        var returnedStart = Model.epochMillis(workout["startTime"]);
-        if (!Model.sameString(workout["programId"], routine["programId"]) ||
-            !Model.sameString(workout["dayName"], routine["name"]) ||
-            day["week"] != routine["week"] || day["dayInWeek"] != routine["dayInWeek"] ||
-            (exactStart && (returnedStart == null ||
-                (returnedStart as Long) != (job["startTime"] as Long)))) {
-            return null;
+        return Model.sameString(workout["programId"], programId) &&
+            Model.sameString(workout["dayName"], name) &&
+            day["week"] == week && day["dayInWeek"] == dayInWeek;
+    }
+
+    // The index of the reply entry an exercise maps to, -1 when none. Liftoscript labels give
+    // several entries with one name; the reply's entryId is "<label>_<exerciseKey>" (stable for a
+    // program day), so id plus name picks the entry first (first one not yet claimed). Without an
+    // id match, and when byName allows it, a name that is unique in the reply and not yet claimed
+    // is used.
+    function findEntry(entries as Array, claimed as Array, name as Object?, liftId as Object?,
+                       byName as Boolean) as Number {
+        var nameMatches = 0;
+        var named = -1;
+        for (var p = 0; p < entries.size(); p++) {
+            var candidate = entries[p] as Dictionary;
+            if (!Model.sameString(candidate["name"], name)) {
+                continue;
+            }
+            nameMatches++;
+            named = p;
+            if (claimed[p] == 0 && Model.sameString(candidate["entryId"], liftId)) {
+                return p;
+            }
         }
-        if (job["setsBody"] instanceof Dictionary) {
-            return SessionLogic.copyDictionary(job);
-        }
-        var next = cloneJob(job);
-        var entries = workout["entries"] as Array;
-        var bodySets = [];
-        var extraWarmups = [];
-        var missed = [];
-        next.remove("missed");
+        return byName && nameMatches == 1 && claimed[named] == 0 ? named : -1;
+    }
+
+    // Whether the entry still is the kind of exercise the watch logged. A plan without any weight
+    // reads as bodyweight, also for an exercise whose weight the lifter entered on the watch
+    // (askLoad).
+    function entryFits(source as Dictionary, type as String, unilateral as Boolean) as Boolean {
+        var liveType = liveLoadType(source);
+        return liveType != null &&
+            Model.sameString(liveType, "timed") == Model.sameString(type, "timed") &&
+            (Model.sameString(liveType, "bodyweight") == Model.sameString(type, "bodyweight") ||
+                (Model.sameString(liveType, "bodyweight") && weightless(source))) &&
+            liveUnilateral(source) == unilateral;
+    }
+
+    // Every set id of the reply's entries, as keys.
+    function setIds(entries as Array) as Dictionary {
         var usedIds = {};
-        var working = 0;
         for (var e = 0; e < entries.size(); e++) {
             var source = entries[e] as Dictionary;
             var rawWorking = workingSets(source);
@@ -519,59 +569,92 @@ module UploadLogic {
                 }
             }
         }
+        return usedIds;
+    }
+
+    // mapChecked; with live (the record of this job) the exercises it knows are mapped by id.
+    function mapJob(job as Dictionary, reply as Object?, exactStart as Boolean,
+                    live as Dictionary?) as Dictionary? {
+        var workout = responseWorkout(reply);
+        if (workout == null ||
+            !(Model.sameString(job["state"], Liftosaur.STATE_START) ||
+                Model.sameString(job["state"], Liftosaur.STATE_SETS) ||
+                Model.sameString(job["state"], Liftosaur.STATE_FINISH))) {
+            return null;
+        }
+        var routine = job["routine"] as Dictionary;
+        var returnedStart = Model.epochMillis(workout["startTime"]);
+        if (!sameProgramDay(workout, routine["programId"], routine["name"], routine["week"],
+                routine["dayInWeek"]) ||
+            (exactStart && (returnedStart == null ||
+                (returnedStart as Long) != startOf(job)))) {
+            return null;
+        }
+        if (job["setsBody"] instanceof Dictionary) {
+            return SessionLogic.copyDictionary(job);
+        }
+        var next = cloneJob(job);
+        var entries = workout["entries"] as Array;
+        var bodySets = [];
+        var extraWarmups = [];
+        var missed = [];
+        next.remove("missed");
+        var working = 0;
         var savedExercises = next["exercises"] as Array;
         var claimed = new [entries.size()];
         for (var c = 0; c < claimed.size(); c++) {
             claimed[c] = 0;
         }
+        var replied = {};
+        var liveEntries = {};
+        if (live != null) {
+            replied = repliedSets(workout);
+            // Deleted on the phone and started again: other ids, the record says nothing.
+            if (!anyKnown(live as Dictionary, replied)) {
+                live = null;
+            }
+        }
+        if (live != null) {
+            liveEntries = live["entries"] as Dictionary;
+            // Their entries are taken, also for an exercise without a logged set.
+            var taken = liveEntries.values();
+            for (var i = 0; i < taken.size(); i++) {
+                var index = entryById(entries, claimed, (taken[i] as Array)[0]);
+                if (index >= 0) {
+                    claimed[index] = 1;
+                }
+            }
+        }
+        // The ids taken, for appends by position; not needed when the record knows every exercise.
+        var usedIds = {};
+        for (var e = 0; e < savedExercises.size(); e++) {
+            if (liveEntries[(savedExercises[e] as Dictionary)["entryId"]] == null) {
+                usedIds = setIds(entries);
+                break;
+            }
+        }
         for (var e = 0; e < savedExercises.size(); e++) {
             var saved = savedExercises[e] as Dictionary;
-            // Liftoscript labels give several entries with one name; the reply's entryId is
-            // "<label>_<exerciseKey>" (stable for a program day), so id plus name picks the
-            // entry first (first one not yet claimed). Without an id match, a name that is
-            // unique in the reply and not yet claimed is used; anything else is skipped.
-            var found = -1;
-            var nameMatches = 0;
             var savedName = saved["name"];
-            var savedLiftId = saved["liftosaurEntryId"];
             var performed = saved["sets"] as Array;
-            for (var p = 0; p < entries.size(); p++) {
-                var candidate = entries[p] as Dictionary;
-                if (!Model.sameString(candidate["name"], savedName)) {
-                    continue;
-                }
-                nameMatches++;
-                if (claimed[p] == 0 && Model.sameString(candidate["entryId"], savedLiftId)) {
-                    found = p;
-                    break;
-                }
+            var liveEntry = liveEntries[saved["entryId"]];
+            if (liveEntry != null) {
+                var at = entryById(entries, null, (liveEntry as Array)[0]);
+                working += mapKnown(job, saved, at < 0 ? null : entries[at] as Dictionary,
+                    live as Dictionary, replied, bodySets, missed);
+                continue;
             }
             // Warmups alone do not take an entry by name: a later exercise may need it for its
             // working sets.
-            if (found < 0 && nameMatches == 1 && performed.size() > 0) {
-                for (var p = 0; p < entries.size(); p++) {
-                    if (Model.sameString((entries[p] as Dictionary)["name"], savedName)) {
-                        found = claimed[p] == 0 ? p : -1;
-                        break;
-                    }
-                }
-            }
+            var found = findEntry(entries, claimed, savedName, saved["liftosaurEntryId"],
+                performed.size() > 0);
             if (found < 0) {
                 addMissed(missed, job["substitutions"], savedName);
                 continue;
             }
             claimed[found] = 1;
             var source = entries[found] as Dictionary;
-            var savedType = saved["loadType"] as String;
-            var liveType = liveLoadType(source);
-            // A plan without any weight reads as bodyweight, also for an exercise whose weight
-            // the lifter entered on the watch (askLoad).
-            if (liveType == null ||
-                Model.sameString(liveType, "timed") != Model.sameString(savedType, "timed") ||
-                (Model.sameString(liveType, "bodyweight") !=
-                    Model.sameString(savedType, "bodyweight") &&
-                    !(Model.sameString(liveType, "bodyweight") && weightless(source))) ||
-                liveUnilateral(source) != (saved["unilateral"] == true)) {
+            if (!entryFits(source, saved["loadType"] as String, saved["unilateral"] == true)) {
                 // Warmups alone never stop the workout's upload: they are left out.
                 if (performed.size() == 0) {
                     addMissed(missed, job["substitutions"], savedName);
@@ -653,8 +736,159 @@ module UploadLogic {
         if (missed.size() > 0) {
             next["missed"] = missed;
         }
+        if (live != null) {
+            addDeleted(bodySets, live, replied);
+        }
         next["setsBody"] = {"sets" => bodySets};
         next["state"] = Liftosaur.STATE_SETS;
         return Model.validMappedJob(next) ? next : null;
+    }
+
+    // The final upload of a workout that was sent live (live = the validated record, or null):
+    // mapChecked, but the exercises the record knows go by id, whatever the phone did to their
+    // name or type; sets Liftosaur already has as the watch last sent them are left alone (a
+    // correction made on the phone stays), and sets marked by LiveLogic.markDeleted are opened
+    // again. Without a record of this job: mapChecked.
+    function mapLive(job as Dictionary, reply as Object?, live as Dictionary?) as Dictionary? {
+        if (live == null || !Model.sameString(live["id"], job["sessionId"]) ||
+            (live["startTime"] as Long) != startOf(job) ||
+            job["setsBody"] instanceof Dictionary) {
+            return mapChecked(job, reply, true);
+        }
+        return mapJob(job, reply, true, live);
+    }
+
+    // The index of the first entry with this id that claimed (null = any) leaves free, or -1.
+    function entryById(entries as Array, claimed as Array?, id as Object?) as Number {
+        for (var p = 0; p < entries.size(); p++) {
+            if ((claimed == null || claimed[p] == 0) &&
+                Model.sameString((entries[p] as Dictionary)["entryId"], id)) {
+                return p;
+            }
+        }
+        return -1;
+    }
+
+    // The rows of an exercise the live record knows, by set id. source is its entry in the reply,
+    // null when the phone removed it. Returns the number of working sets Liftosaur will have.
+    function mapKnown(job as Dictionary, saved as Dictionary, source as Dictionary?,
+                      live as Dictionary, replied as Dictionary, bodySets as Array,
+                      missed as Array) as Number {
+        if (source == null) {
+            addMissed(missed, job["substitutions"], saved["name"]);
+            return 0;
+        }
+        var known = live["sets"] as Dictionary;
+        var planned = ((live["entries"] as Dictionary)[saved["entryId"]] as Array)[1] as Number;
+        var plans = workingSets(source);
+        // One-sided as the entry is now: Liftosaur refuses the other shape.
+        var unilateral = false;
+        for (var p = 0; p < plans.size(); p++) {
+            unilateral = unilateral || (plans[p] as Dictionary)["isUnilateral"] == true;
+        }
+        var values = {"unilateral" => unilateral, "unit" => saved["unit"],
+            "userVars" => saved["userVars"]};
+        var performed = saved["sets"] as Array;
+        var warmups = saved["warmups"] instanceof Array ? saved["warmups"] as Array : [];
+        var working = 0;
+        var lost = false;
+        var prefix = (saved["entryId"] as String) + "|";
+        for (var i = 0; i < performed.size() + warmups.size(); i++) {
+            var warmup = i >= performed.size();
+            var set = (warmup ? warmups[i - performed.size()] : performed[i]) as Dictionary;
+            var slot = warmup ? Model.WARMUP_BASE + (set["index"] as Number) :
+                (set["set"] as Number) - 1;
+            // As LiveLogic.slotKey, without the calls.
+            var key = prefix + slot;
+            var record = known[key];
+            var added = record == null && !warmup && slot >= planned;
+            if (record == null && !added) {
+                // A warmup beyond the plan's is never sent.
+                lost = lost || !warmup;
+                continue;
+            }
+            var id = record != null ? (record as Array)[0] as String : LiveLogic.setId(live, key);
+            var theirs = replied[id] as Dictionary?;
+            var there = theirs != null;
+            // A set added on the watch whose append may not have arrived is appended again.
+            if (record != null && !there && !(!warmup && slot >= planned &&
+                    Model.sameString((record as Array)[1], Liftosaur.LIVE_UNKNOWN))) {
+                // Removed on the phone: one unknown id rejects the whole batch.
+                lost = true;
+                continue;
+            }
+            var done = there && theirs["completed"] != null;
+            var row = null;
+            if (!(done && record != null && Model.sameString((record as Array)[1],
+                    LiveLogic.rowText(set, warmup ? null : saved["userVars"])))) {
+                var plan = there ? theirs :
+                    (plans.size() > 0 ? plans[plans.size() - 1] as Dictionary : null);
+                var completed = plan == null ? null : mappedCompleted(values, set,
+                    plan as Dictionary, warmup ? null : source["promptedVars"]);
+                row = {"entryId" => source["entryId"], "setId" => id, "completed" => completed};
+                if (!there) {
+                    row["append"] = true;
+                }
+                if (completed == null || !Model.validMappedIds(row)) {
+                    lost = true;
+                    row = null;
+                    if (!done) {
+                        continue;
+                    }
+                }
+            }
+            if (row != null) {
+                bodySets.add(row);
+            }
+            if (!warmup) {
+                working++;
+            }
+        }
+        if (lost) {
+            addMissed(missed, job["substitutions"], saved["name"]);
+        }
+        return working;
+    }
+
+    function anyKnown(live as Dictionary, replied as Dictionary) as Boolean {
+        var rows = (live["sets"] as Dictionary).values();
+        for (var i = 0; i < rows.size(); i++) {
+            if (replied.hasKey((rows[i] as Array)[0])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Every set id of the reply => the set.
+    function repliedSets(workout as Dictionary) as Dictionary {
+        var result = {};
+        var entries = workout["entries"] as Array;
+        for (var e = 0; e < entries.size(); e++) {
+            var entry = entries[e] as Dictionary;
+            var lists = [entry["sets"], entry["warmupSets"]];
+            for (var l = 0; l < lists.size(); l++) {
+                var sets = lists[l];
+                for (var s = 0; sets instanceof Array && s < (sets as Array).size(); s++) {
+                    var set = (sets as Array)[s] as Dictionary;
+                    result[set["setId"]] = set;
+                }
+            }
+        }
+        return result;
+    }
+
+    // "completed" => null for every set marked as deleted that Liftosaur still has.
+    function addDeleted(rows as Array, live as Dictionary, replied as Dictionary) as Void {
+        var known = live["sets"] as Dictionary;
+        var keys = known.keys();
+        for (var i = 0; i < keys.size(); i++) {
+            var record = known[keys[i]] as Array;
+            if (!Model.sameString(record[1], Liftosaur.LIVE_DELETED) || !replied.hasKey(record[0])) {
+                continue;
+            }
+            var entry = (live["entries"] as Dictionary)[LiveLogic.keyEntry(keys[i] as String)] as Array;
+            rows.add({"entryId" => entry[0], "setId" => record[0], "completed" => null});
+        }
     }
 }

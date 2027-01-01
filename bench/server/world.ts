@@ -155,6 +155,8 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
 
   // What the phone's user did to sets: the judge has to know, the server does not say who it was.
   const phoneSets = new Map<string, PhoneSet>();
+  // The workout notes the phone's user typed last.
+  let phoneNote: string | undefined;
   function note(e: number, s: number, gone: boolean): void {
     const p = progress();
     if (p == null) {
@@ -273,6 +275,11 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
         "reorder"
       );
     },
+    note: async (text) => {
+      need(progress(), "workout");
+      await update(L().p("notes").record(text), "notes");
+      phoneNote = text;
+    },
     finish: async () => {
       const p = need(progress(), "workout");
       await run({ type: "FinishProgramDayAction", id: p.id, startTime: p.startTime, healthSync: false });
@@ -315,6 +322,7 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
         id: r.id,
         week: r.week,
         day: r.dayInWeek,
+        notes: r.notes,
         entries: r.entries.map((e: any) => ({
           entryId: e.id,
           warmups: e.warmupSets.map(liftSet),
@@ -322,6 +330,7 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
         })),
       })),
       phoneSets: [...phoneSets.values()],
+      phoneNote,
     };
   }
 
@@ -330,7 +339,10 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
   const tap = (name: string, ...args: unknown[]) => actions[name](...args);
   const edit = (change: (lens: any) => any) => update(change(L()), "edit");
 
-  return { key, programId, handle, api, must, phone, tap, edit, sync, phoneState: progress, state, di, userId };
+  return {
+    key, programId, handle, api, must, phone, tap, edit, sync, phoneState: progress, state, di, userId,
+    phoneSets: () => [...phoneSets.values()],
+  };
 }
 
 function liftSet(set: any): LiftSet {

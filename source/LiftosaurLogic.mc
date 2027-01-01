@@ -200,6 +200,24 @@ module LiftosaurLogic {
         return "Uploaded · " + count.toString() + (count == 1 ? " exercise" : " exercises") + " missing";
     }
 
+    // A live workout whose sets Liftosaur's record lacks. missing: LiveLogic.missingSets.
+    function missingNotice(missing as Array) as String {
+        var count = 0;
+        for (var i = 0; i < missing.size(); i++) {
+            count += (missing[i] as Array)[1] as Number;
+        }
+        return count.toString() + (count == 1 ? " set" : " sets") + " missing in Liftosaur";
+    }
+
+    function missingDetail(missing as Array) as String {
+        var result = "";
+        for (var i = 0; i < missing.size(); i++) {
+            result += (i > 0 ? ", " : "Missing: ") + ((missing[i] as Array)[0] as String) + " " +
+                ((missing[i] as Array)[1] as Number).toString();
+        }
+        return result;
+    }
+
     function missedDetail(names as Array) as String {
         var text = "";
         for (var i = 0; i < names.size(); i++) {

@@ -604,6 +604,8 @@ class BenchRobot {
             }
         } else if (what.equals("error")) {
             met = getApp().controller().errorCode() == value;
+        } else if (what.equals("note")) {
+            met = value.equals(getApp().controller().infoNotice());
         } else if (what.equals("rest")) {
             var session = getApp().controller().session();
             met = (session != null && session["rest"] != null) == value;
@@ -1253,12 +1255,39 @@ class BenchRobot {
         }
         _doState = 1;
         var action = item.slice(1, null);
+        if (action[0].equals("shows") && action.size() == 1) {
+            action.add(loggedSets());
+        }
         Communications.makeWebRequest(URL + "do",
             {"run" => stored("bench.run", ""), "step" => _index, "do" => action}, {
                 :method => Communications.HTTP_REQUEST_METHOD_POST,
                 :headers => {"Content-Type" => Communications.REQUEST_CONTENT_TYPE_JSON},
                 :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON
             }, method(:onDo));
+    }
+
+    // For "shows": what the open workout in Liftosaur has to have by now.
+    private function loggedSets() as Dictionary {
+        var session = getApp().controller().session();
+        var exercises = session == null ? [] : session["exercises"];
+        var all = [];
+        for (var e = 0; e < exercises.size(); e++) {
+            var exercise = exercises[e];
+            var warmups = exercise["warmupSlots"];
+            var warmupCount = warmups == null ? 0 : warmups.size();
+            var sets = [];
+            for (var i = 0; i < warmupCount + exercise["slots"].size(); i++) {
+                var number = i < warmupCount ? Model.WARMUP_BASE + i : i - warmupCount;
+                var done = Model.slotAt(exercise, number)["completed"];
+                if (done != null) {
+                    var rpe = done["rpe10"];
+                    sets.add([number, "timed".equals(exercise["loadType"]) ? null : done["reps"],
+                        weight(exercise, done["load100"]), rpe == null ? null : rpe / 10.0]);
+                }
+            }
+            all.add(sets);
+        }
+        return {"day" => session == null ? null : session["dayInWeek"], "sets" => all};
     }
 
     function onDo(code as Number, data as Dictionary or String or Null) as Void {

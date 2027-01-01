@@ -106,6 +106,7 @@ class QuestionView extends WatchUi.View {
             load();
             WatchUi.requestUpdate();
         } else {
+            getApp().controller().releaseSets();
             WatchUi.popView(WatchUi.SLIDE_DOWN);
         }
     }

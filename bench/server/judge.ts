@@ -1,5 +1,5 @@
 // Pure: compares what the app says (the line protocol of bench/README.md) with what Liftosaur has.
-// Checks 1 to 7 of "What the judge checks after every run" in docs/LIVE_WORKOUT_PLAN.md.
+// Checks 1 to 7 (8: live scenarios) of "What the judge checks after every run" in docs/LIVE_WORKOUT_PLAN.md.
 import { parse, sessionsDumped, type Event } from "./lines";
 import { compareRecording, record, type LogEntry, type Request } from "./recording";
 import type { Replay, Snapshot } from "./replay";
@@ -34,9 +34,11 @@ export type State = {
     id: number;
     week: number;
     day: number;
+    notes?: string;
     entries: { entryId: string; warmups: LiftSet[]; sets: LiftSet[] }[];
   }[];
   phoneSets: PhoneSet[];
+  phoneNote?: string;
   // First working set of each exercise of the start day, as the program says it now.
   weights: (string | null)[];
 };
@@ -47,6 +49,10 @@ export type Expect = {
   // going wrong. Unused faults and unreached crashes do not count then.
   replay?: true;
   open?: boolean;
+  // A live workout: check 8, and in check 5 no request during the workout near an alert.
+  live?: true;
+  // An older upload may still be going during the workout: it is not live work and may meet an alert.
+  uploadsMeanwhile?: true;
   // State.weights afterwards: shows a progression that ran twice or not at all.
   weights?: (string | null)[];
   // Uploads still waiting at the end, 0 unless said otherwise.
@@ -141,7 +147,9 @@ export function judge(
   unusedFaults: string[] = [],
   // false: the scenario has none on purpose. undefined: the file is missing.
   recording?: Request[] | false,
-  replayed?: Replay
+  replayed?: Replay,
+  // One per "shows" step: what was wrong, or null.
+  looks: (string | null)[] = []
 ): Verdict {
   const { events, errors } = parse(output);
   const of = (name: string) => events.filter((e) => e.name === name).map((e) => e.data);
@@ -413,6 +421,19 @@ export function judge(
   if (presses === 0 && fifth.length === 0) {
     fifth.push("no press logged a set: nothing to check");
   }
+  // Rule R5: no request within 3 s of a vibration (2.9: timers fire a little late). A press that
+  // logs vibrates at once and nobody knows of it before: only what comes after it counts then.
+  const requests = of("request").filter((r) => r.active);
+  if (expect.live && !expect.uploadsMeanwhile) {
+    for (const { t: buzz } of of("buzz")) {
+      const pressed = of("press").some((p) => (p.key === "start" || p.key === "menu") && buzz - p.t >= 0 && buzz - p.t <= 500);
+      for (const { t } of requests) {
+        if (t - buzz < 2900 && buzz - t < (pressed ? 0 : 2900)) {
+          fifth.push(`a request ${Math.abs(t - buzz)} ms ${t < buzz ? "before" : "after"} an alert`);
+        }
+      }
+    }
+  }
   add("5", fifth, `${presses} logging presses, one commit each`);
 
   const sixth = [...errors];
@@ -459,6 +480,18 @@ export function judge(
   } else {
     const found = compareRecording(recording, record(log, events, state.programId));
     add("7", found ? [found] : [], `${recording.length} requests as recorded`);
+  }
+
+  if (expect.live) {
+    const eighth = looks.flatMap((problem, i) => (problem ? [`look ${i + 1}: ${problem}`] : []));
+    if (requests.length === 0) {
+      eighth.push("no request during a workout: nothing was sent live");
+    }
+    if (state.phoneNote != null && !state.records.some((r) => r.notes === state.phoneNote)) {
+      const notes = state.records.map((r) => JSON.stringify(r.notes ?? "")).join(", ");
+      eighth.push(`the phone's notes are gone, Liftosaur has ${notes || "no workout"}`);
+    }
+    add("8", eighth, `${requests.length} requests during a workout, ${looks.length} looks at it as expected`);
   }
 
   return { ok: checks.every((c) => c.ok), checks };

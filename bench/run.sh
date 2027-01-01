@@ -134,7 +134,7 @@ for ((n = 0; n < ${#names[@]}; n++)); do
     wanted="$(python3 -I -c 'import json,re,sys
 s = json.load(sys.stdin)
 name = sys.argv[1]
-if name not in s and not re.match(r"random-\d+$", name):
+if name not in s and not re.match(r"random-\d+(-live)?$", name):
     sys.exit("unknown scenario: " + name)
 print(s.get(name, {}).get("device") or "")' "$name" < "$WORK/scenarios")" || exit 2
     devices+=("${on:-${wanted:-$device}}")

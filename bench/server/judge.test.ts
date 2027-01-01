@@ -305,6 +305,44 @@ describe("discard", () => {
     expect(failing({ lines: (l) => discarded(l).filter((x) => !x.startsWith("@state")), state: nothing, expect: expectNone, recording })).toEqual(["3"]));
 });
 
+describe("a live workout", () => {
+  const live: Expect = { ...good, live: true };
+  const request = (t: number, active = true) => line("request", { t, active });
+  const buzz = (t: number) => line("buzz", { t });
+  const press = (t: number) => line("press", { key: "start", view: "Exercise", t });
+  const run = (more: string[], expected = live, looks: (string | null)[] = [], change: (s: State) => void = () => {}) => {
+    const state = goodState();
+    change(state);
+    const verdict = judge([...goodLines(), ...more].join("\n"), log, state, expected, [], false, undefined, looks);
+    return verdict.checks.filter((c) => !c.ok).map((c) => c.id);
+  };
+
+  test("a request 3 s after an alert passes", () => expect(run([buzz(10000), request(12900)])).toEqual([]));
+  test("5: one right after an alert", () => expect(run([buzz(10000), request(12000)])).toEqual(["5"]));
+  test("5: one right before an alert of the clock", () => expect(run([request(9000), buzz(10000)])).toEqual(["5"]));
+  test("one before the alert of a press, which nobody knows of before", () =>
+    expect(run([request(9000), press(10000), buzz(10010)])).toEqual([]));
+  test("or before Add set (hold UP)", () =>
+    expect(run([request(9000), line("press", { view: "Overview", key: "menu", t: 10000 }), buzz(10010)])).toEqual([]));
+  test("after the workout, or with an older upload going, an alert does not count", () => {
+    expect(run([buzz(10000), request(10100, false), request(20000)])).toEqual([]);
+    expect(run([buzz(10000), request(12000)], { ...live, uploadsMeanwhile: true })).toEqual([]);
+  });
+  test("8: a look that did not fit", () =>
+    expect(run([request(1)], live, [null, "set 1 is not in Liftosaur"])).toEqual(["8"]));
+  test("8: nothing was sent during the workout", () => expect(run([request(1, false)])).toEqual(["8"]));
+  test("8: the phone's notes", () => {
+    const typed = (notes: string) => (s: State) => {
+      s.phoneNote = "mine";
+      s.records[0].notes = notes;
+    };
+    expect(run([request(1)], live, [], typed("mine"))).toEqual([]);
+    expect(run([request(1)], live, [], typed("from the watch"))).toEqual(["8"]);
+  });
+  test("without a live workout there is no check 8", () =>
+    expect(judge(goodLines().join("\n"), log, goodState(), good, [], recorded).checks).toHaveLength(7));
+});
+
 test("a set missing on purpose", () => {
   expect(
     failing({

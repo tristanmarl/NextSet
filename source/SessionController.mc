@@ -31,6 +31,9 @@ class SessionController {
     // The upload job of the workout being finalized (null: nothing to upload), once made.
     private var _job as Dictionary? = null;
     private var _jobMade as Boolean = false;
+    // What the live link knows of the workout being finalized, once its deletions are marked.
+    private var _liveRecord as Dictionary? = null;
+    private var _liveSaved as Boolean = false;
     private var _startSequenceReserved as Boolean = false;
     private var _historySaved as Boolean = false;
     private var _cacheSaved as Boolean = false;
@@ -368,6 +371,10 @@ class SessionController {
         var id = (_session as Dictionary)["id"];
         var state = id instanceof String ? uploadStatuses()[id] : null;
         var uploading = _sync.activityLabel() != null;
+        var missing = _sync.missingNote(id);
+        if (missing != null) {
+            return {"icon" => "cross", "text" => missing};
+        }
         return LiftosaurLogic.summaryUpload(state instanceof String ? state as String : null, uploading,
             _errorCode >= Err.LIFTOSAUR_KEY_REQUIRED && _errorCode != Err.WEBHOOK_FAILED &&
                 _errorCode != Err.ROUTINE_SYNC_STOPPED_APP ?
@@ -436,6 +443,10 @@ class SessionController {
 
     // At launch, with what Breadcrumb.hold says about the last run.
     public function holdAfterCrash(hold as Number) as Void {
+        if (hold == Breadcrumb.HOLD_LIVE) {
+            _sync.live().hold();
+            return;
+        }
         if (hold == Breadcrumb.HOLD_FINALIZE) {
             // The last-weights step is optional and the only one that grows with use: skip it.
             if (hasPendingFinalization()) {
@@ -1012,6 +1023,7 @@ class SessionController {
             // the rest or timed target simply expires again on resume.
             _session = candidate;
             scheduleDraftFlush();
+            _sync.live().alerted();
             return restAlert || (timedAlert && canVibrate);
         }
         checkpoint(now);
@@ -1073,7 +1085,17 @@ class SessionController {
         _draftTimer.stop();
         _session = candidate;
         _errorCode = Err.NONE;
+        _sync.live().committed();
         return true;
+    }
+
+    // A question about this set is on screen: the live link waits for the answer.
+    public function holdSet(key as String) as Void {
+        _sync.live().holdSet(key);
+    }
+
+    public function releaseSets() as Void {
+        _sync.live().releaseSets();
     }
 
     private function recoverRunningSession(now as Number) as Void {
@@ -1235,6 +1257,9 @@ class SessionController {
                 "discarded" : "discard_failed";
             frozen = discarding;
         }
+        if (Model.sameString(outcome, "aborted")) {
+            _sync.live().discarded(frozen["id"] as String);
+        }
         var ended = SessionLogic.copyDictionary(frozen);
         ended["status"] = outcome;
         // A cancelled workout is discarded, not archived: no history, no last-performance update.
@@ -1281,9 +1306,33 @@ class SessionController {
         }
 
         if (Model.sameString(outcome, "completed")) {
-            // Making the upload job and saving it are a callback each.
+            // Marking the live workout's deletions, making the upload job and saving it are a
+            // callback each.
+            if (!_liveSaved) {
+                _liveSaved = true;
+                _liveRecord = _sync.live().saving(ended);
+                if (_liveRecord != null) {
+                    return false;
+                }
+            }
             if (!_jobMade) {
                 _job = UploadLogic.makeJob(ended);
+                var record = _liveRecord;
+                // A record: the setting was on. Opened in Liftosaur by the link: no finish notes,
+                // and a joined one by its start.
+                if (_job != null && record != null) {
+                    _job["linked"] = true;
+                    if (Model.sameString(record["reason"], Liftosaur.LIVE_PHONE_FINISHED)) {
+                        _job["phoneDone"] = true;
+                    }
+                    if ((record["entries"] as Dictionary).size() > 0) {
+                        _job["live"] = true;
+                    }
+                    if ((record["startTime"] as Long) != (_job["startTime"] as Long) &&
+                        !Model.sameString(record["reason"], Liftosaur.LIVE_PHONE_DELETED)) {
+                        _job["joinedStart"] = record["startTime"];
+                    }
+                }
                 _jobMade = true;
                 return false;
             }
@@ -1292,6 +1341,7 @@ class SessionController {
             }
             _job = null;
             _jobMade = false;
+            _liveRecord = null;
         }
 
         var tombstone = {
@@ -1479,6 +1529,7 @@ class SessionController {
             return false;
         }
         cancelWorkoutStart();
+        _sync.live().started(fresh);
         return true;
     }
 
@@ -1544,7 +1595,9 @@ class SessionController {
         // Version, watch, stopped-in step, last sync and upload reason, then the timings.
         var upload = LiftosaurLogic.loadUploadProblem();
         var hook = LiftosaurLogic.loadHookProblem();
+        var live = _sync.live().diagnostics();
         return Breadcrumb.summary(LiftosaurLogic.loadSyncProblem()) +
+            (live == null ? "" : " · " + (live as String)) +
             (upload == null ? "" : " · Last upload: " + (upload as String)) +
             (hook == null ? "" : " · Webhook: " + (hook as String)) + " · " +
             "Max commit " + _maxCommitMs.toString() + " ms · Parse " +
@@ -1693,6 +1746,9 @@ class SessionController {
         if (!commit(candidate)) {
             return false;
         }
+        _sync.live().finishing();
+        _liveRecord = null;
+        _liveSaved = false;
         _historySaved = false;
         _cacheSaved = false;
         _historyAlreadyWritten = false;

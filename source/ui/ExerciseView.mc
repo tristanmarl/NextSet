@@ -413,6 +413,7 @@ class ExerciseView extends WatchUi.View {
         if (exercise != null) {
             var questions = QuestionLogic.afterSet(exercise as Dictionary, _entryId, slot);
             if (questions.size() > 0) {
+                getApp().controller().holdSet(LiveLogic.slotKey(_entryId, slot));
                 var view = new QuestionView(questions);
                 WatchUi.pushView(view, new QuestionDelegate(view), WatchUi.SLIDE_UP);
             }

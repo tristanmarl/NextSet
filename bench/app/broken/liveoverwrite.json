@@ -1,0 +1,12 @@
+{
+    "about": "The upload sends every set again, over the phone's correction. Check 1 must fail.",
+    "scenario": "live-phone",
+    "check": "1",
+    "patches": [
+        {
+            "file": "UploadLogic.mc",
+            "old": "            if (!(done && record != null && Model.sameString((record as Array)[1],\n                    LiveLogic.rowText(set, warmup ? null : saved[\"userVars\"])))) {",
+            "new": "            if (true) {"
+        }
+    ]
+}

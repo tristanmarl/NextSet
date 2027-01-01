@@ -23,16 +23,20 @@ module PrefsTests {
         Prefs.useTestStore({});
         var missing = Prefs.defaultRestSec() == 90 && Prefs.vibration() && Prefs.saveGarminActivity();
         var steps = Prefs.stepKg100() == 250 && Prefs.stepLb100() == 500;
-        var texts = Prefs.apiKey() == null && Model.sameString(Prefs.webhookUrl(), "");
+        var texts = Prefs.apiKey() == null && Model.sameString(Prefs.webhookUrl(), "") &&
+            Prefs.liveSync() == 0;
         var ok = WorkoutTests.check(logger, missing && steps && texts, "missing values are the defaults");
         Prefs.useTestStore({"defaultRestSec" => "60", "vibration" => 0, "saveGarminActivity" => "no",
-            "stepKg" => "100", "stepLb" => true, "liftosaurKey" => 7, "webhookUrl" => 7});
+            "stepKg" => "100", "stepLb" => true, "liftosaurKey" => 7, "webhookUrl" => 7,
+            "liveSync" => "1"});
         var wrong = Prefs.defaultRestSec() == 90 && Prefs.vibration() && Prefs.saveGarminActivity() &&
-            Prefs.stepKg100() == 250 && Prefs.stepLb100() == 500;
+            Prefs.stepKg100() == 250 && Prefs.stepLb100() == 500 && Prefs.liveSync() == 0;
         ok = WorkoutTests.check(logger, wrong && Prefs.apiKey() == null &&
             Model.sameString(Prefs.webhookUrl(), ""), "wrong types are the defaults") && ok;
-        Prefs.useTestStore({"defaultRestSec" => -1, "stepKg" => 300, "stepLb" => 200});
-        var range = Prefs.defaultRestSec() == 90 && Prefs.stepKg100() == 250 && Prefs.stepLb100() == 500;
+        Prefs.useTestStore({"defaultRestSec" => -1, "stepKg" => 300, "stepLb" => 200,
+            "liveSync" => 2});
+        var range = Prefs.defaultRestSec() == 90 && Prefs.stepKg100() == 250 && Prefs.stepLb100() == 500 &&
+            Prefs.liveSync() == 0;
         Prefs.useTestStore({"defaultRestSec" => Model.MAX_REST_SEC + 1});
         range = range && Prefs.defaultRestSec() == 90;
         return WorkoutTests.check(logger, range, "out of range is the default") && ok;
@@ -41,10 +45,10 @@ module PrefsTests {
     (:test)
     function testValuesCacheAndReload(logger as Test.Logger) as Boolean {
         var values = {"defaultRestSec" => 0, "vibration" => false, "saveGarminActivity" => false,
-            "stepKg" => 125, "stepLb" => 1000, "webhookUrl" => "  https://example.invalid/a \n"};
+            "stepKg" => 125, "stepLb" => 1000, "liveSync" => 1, "webhookUrl" => "  https://example.invalid/a \n"};
         Prefs.useTestStore(values);
         var read = Prefs.defaultRestSec() == 0 && !Prefs.vibration() && !Prefs.saveGarminActivity() &&
-            Prefs.stepKg100() == 125 && Prefs.stepLb100() == 1000;
+            Prefs.stepKg100() == 125 && Prefs.stepLb100() == 1000 && Prefs.liveSync() == 1;
         var trimmed = Model.sameString(Prefs.webhookUrl(), "https://example.invalid/a");
         var ok = WorkoutTests.check(logger, read && trimmed, "valid values are read, the address trimmed");
         values["defaultRestSec"] = 30;

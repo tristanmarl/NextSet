@@ -49,12 +49,14 @@ command -v caffeinate > /dev/null && caffeinate -i -w $$ &
 
 say() { echo "$1" | tee -a "$dir/summary.txt"; }
 watch() { echo "${watches[$(($1 % ${#watches[@]}))]}"; }
+# Every fourth seed with the live workout on (4 and the three watches have no common divisor).
+name() { if (($1 % 4 == 0)); then echo "random-$1-live"; else echo "random-$1"; fi; }
 # The ids of the checks that failed, from what run.sh printed for one seed.
 checks() { sed -n 's/^  check \([^:]*\):.*/\1/p' | sort -u | tr '\n' ' '; }
 
 # again <seed> <left-out steps>: one run; its result in $result.
 again() {
-    result="$(bench/run.sh --app "$dir/build" ${2:+--without "$2"} "random-$1@$(watch "$1")" 2>&1)"
+    result="$(bench/run.sh --app "$dir/build" ${2:+--without "$2"} "$(name "$1")@$(watch "$1")" 2>&1)"
 }
 
 # Copies what run.sh kept of a failed seed, under the name given.
@@ -85,11 +87,11 @@ shrink() {
             tries=$((tries + 1))
             # A run with nothing left to judge fails too, but it does not show the bug.
             if echo "$result" | grep -v "nothing to check" | checks | grep -qw -- "$2"; then
-                keep "$result" "random-$1" "seed-$1.shortest"
+                keep "$result" "$(name "$1")" "seed-$1.shortest"
                 without="$candidate"
                 left=(${left[@]+"${left[@]:0:$at}"} ${left[@]+"${left[@]:$((at + size))}"})
             else
-                keep "$result" "random-$1" "seed-$1.try"
+                keep "$result" "$(name "$1")" "seed-$1.try"
                 at=$((at + size))
             fi
         done
@@ -115,17 +117,17 @@ failure() {
     ids="$(echo "$first" | checks)"
     check="${ids%% *}"
     text="$(echo "$first" | grep -m1 "^  check ${check:-none}:" | cut -c3-)"
-    [ -n "$check" ] || text="$(echo "$first" | grep -m1 "^random-$1 ")"
+    [ -n "$check" ] || text="$(echo "$first" | grep -m1 "^$(name "$1") ")"
     again "$1" ""
     second="$result"
-    keep "$second" "random-$1" "seed-$1.second"
+    keep "$second" "$(name "$1")" "seed-$1.second"
     if [ -n "$check" ] && echo "$second" | checks | grep -qw -- "$check"; then
         shrink "$1" "$check"
         failed+=("$1")
         say "seed $1 $(watch "$1") FAILED, again too; $needed of $optional optional steps needed; $text"
     else
         unstable+=("$1")
-        say "seed $1 $(watch "$1") FAILED once, not stable (second run: $(echo "$second" | grep -m1 "^random-$1 ")); $text"
+        say "seed $1 $(watch "$1") FAILED once, not stable (second run: $(echo "$second" | grep -m1 "^$(name "$1") ")); $text"
     fi
 }
 
@@ -192,14 +194,14 @@ while :; do
     [ "$remaining" -gt 10 ] && remaining=10
     batch=()
     for ((i = 0; i < remaining; i++)); do
-        batch+=("random-$((next + i))@$(watch $((next + i)))")
+        batch+=("$(name $((next + i)))@$(watch $((next + i)))")
     done
     output="$(BENCH_BUDGET=$budget bench/run.sh --jobs "$jobs" --app "$dir/build" "${batch[@]}" 2>&1)"
 
     # What run.sh printed for each seed it got to: its line, then its failed checks.
     done_now=0
     while :; do
-        block="$(echo "$output" | awk -v name="random-$next" '
+        block="$(echo "$output" | awk -v name="$(name "$next")" '
             $1 == name && ($2 == "ok" || $2 == "FAILED") {on = 1; print; next}
             on && /^  check / {print; next}
             {on = 0}')"
@@ -212,8 +214,8 @@ while :; do
         else
             # run.sh keeps all failures of a batch in one folder.
             kept="$(echo "$output" | sed -n 's/^output of the runs: //p')"
-            cp "$kept/random-$next.log" "$dir/seed-$next.log" 2>/dev/null
-            cp "$kept/random-$next.requests.json" "$dir/seed-$next.requests.json" 2>/dev/null
+            cp "$kept/$(name "$next").log" "$dir/seed-$next.log" 2>/dev/null
+            cp "$kept/$(name "$next").requests.json" "$dir/seed-$next.requests.json" 2>/dev/null
             cat "$kept"/server-*.log > "$dir/seed-$next.server.log" 2>/dev/null
             failure "$next" "$block"
         fi

@@ -1,0 +1,12 @@
+{
+    "about": "The finish of a live workout sends notes, over the ones typed on the phone. Check 8 must fail.",
+    "scenario": "live-phone",
+    "check": "8",
+    "patches": [
+        {
+            "file": "UploadLogic.mc",
+            "old": "        if (job[\"live\"] == true) {\n            return body;\n",
+            "new": "        if (job[\"live\"] == true) {\n            body[\"notes\"] = \"from the watch\";\n            return body;\n"
+        }
+    ]
+}

@@ -7,7 +7,8 @@ test("scenarios have names of their own, a program and the weights they expect",
   for (const s of scenarios) {
     expect(programs[s.world.program]).toBeDefined();
     expect(s.expect.advanced === 0 || !!s.expect.weights).toBe(true);
-    // Only the sweeps go without a recording.
-    expect(s.recording === false).toBe(!!s.expect.sweep);
+    // A recording is the app without the live workout: none with it on, and none for the sweeps.
+    expect(s.recording === false).toBe(!!(s.expect.sweep || s.expect.live));
+    expect(s.prefs?.liveSync === 1).toBe(!!s.expect.live);
   }
 });

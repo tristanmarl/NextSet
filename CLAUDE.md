@@ -101,7 +101,7 @@ Breaking one of these crashes the app, loses or doubles a workout, or corrupts s
 - Functions passed to `method(:callback)` (timer, web) must be public; private ones compile and crash on the watch (all of `source/`).
 - Never use `:context` on a request: `cancelAllRequests()` calls the callback with two arguments (`source/LiftosaurSync.mc`).
 - Every request goes through `openRequest` and a `RequestTicket`; `closeRequest` raises the number before it cancels (`source/LiftosaurSync.mc`).
-- No `Long.compareTo` (missing on CIQ 3.4); use `<`, `>`, `==`, `!=`.
+- No `Long.compareTo` and no `String.compareTo` (both missing on CIQ 3.4); for numbers use `<`, `>`, `==`, `!=`.
 - POST `Content-Type` only as `Communications.REQUEST_CONTENT_TYPE_JSON`, never a string; none on GET (`source/LiftosaurLogic.mc`).
 - Keep heavy work staged, one step per callback, or the watchdog kills the app; run `scripts/watchdog.sh` (`source/LiftosaurSync.mc`, `source/SessionController.mc`).
 - No storage write, commit, FIT lap or request in the rest/timed-set alert tick (`source/NextSetApp.mc`, `source/SessionController.mc`).

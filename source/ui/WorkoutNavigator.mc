@@ -14,6 +14,27 @@ module Navigator {
         WatchUi.pushView(view, new FinishChoiceDelegate(view), WatchUi.SLIDE_UP);
     }
 
+    // The phone finished or deleted the workout: one vibration and Resume / Save / Discard. Only
+    // over a workout screen, so no editor, question, confirmation or menu is interrupted; false
+    // then. An open finish choice is replaced: its new selection waits out the guard too.
+    function phoneEnded(deleted as Boolean) as Boolean {
+        var top = WatchUi.getCurrentView()[0];
+        var open = top instanceof FinishChoiceView;
+        if (!(open || top instanceof OverviewView || top instanceof ExerciseView)) {
+            return false;
+        }
+        var view = new FinishChoiceView();
+        view.phoneEnded(deleted);
+        var delegate = new FinishChoiceDelegate(view);
+        if (open) {
+            WatchUi.switchToView(view, delegate, WatchUi.SLIDE_IMMEDIATE);
+        } else {
+            WatchUi.pushView(view, delegate, WatchUi.SLIDE_UP);
+        }
+        getApp().buzzPhoneEnded();
+        return true;
+    }
+
     // Key-only Keep/Discard question; Keep is selected first. Keep returns to the workout.
     function confirmDiscard() as Void {
         var view = new ConfirmView("Discard workout?", "Keep", "Discard");

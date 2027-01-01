@@ -25,7 +25,7 @@ APP_ID = "0f0e0d0c0b0a09080706050403020102"
 def patches(port):
     """(file in source/, old text, new text, how often, reason)"""
     return [
-        ("LiftosaurSync.mc", '"https://www.liftosaur.com/api/v1"', '"http://127.0.0.1:%d/api/v1"' % port, 1,
+        ("LiftosaurSync.mc", '"https://www.liftosaur.com/api/v1"', '"http://127.0.0.1:%d/api/v1"' % port, 2,
          "The bench server instead of Liftosaur."),
 
         # Timers: only the robot may use a real one (three per app, NextSet uses all of them).
@@ -74,6 +74,9 @@ def patches(port):
         ("Store.mc", '            removeKey("hook.due");\n',
          '            removeKey("hook.due");\n            Bench.point("stored");\n', 1,
          'A "stored" point: the webhook call is done.'),
+        ("Store.mc", '            writeKey("live", record);\n',
+         '            writeKey("live", record);\n            Bench.point("stored");\n', 1,
+         'A "stored" point: what the live link knows.'),
         ("Store.mc", "    public function deletePair(domain as String) as Void {\n",
          "    public function deletePair(domain as String) as Void {\n"
          "        benchDeletePair(domain);\n"
@@ -90,8 +93,11 @@ def patches(port):
          'A "stored" point: the breadcrumb, which decides what is held after a crash.'),
         ("LiftosaurSync.mc", "                }, ticket.method(:onReply));\n",
          "                }, ticket.method(:onReply));\n"
-         '            if (url.find("/api/v1") != null) {\n                Bench.point("asked");\n            }\n', 1,
-         'The "asked" points.'),
+         '            if (url.find("/api/v1") != null) {\n'
+         '                Bench.line("@request", {"t" => System.getTimer(),\n'
+         '                    "active" => getApp().controller().hasActiveSession()});\n'
+         '                Bench.point("asked");\n            }\n', 1,
+         'Prints @request with the time on the watch, and the "asked" points.'),
         ("LiftosaurSync.mc", "        endRequest();\n        handleApiResponse(purpose, uploadId, responseCode, data);\n",
          '        Bench.sample("reply " + purpose);\n'
          '        Bench.point("answered");\n'
@@ -133,7 +139,7 @@ def patches(port):
          "        _revs[domain + \".\" + target] = currentRevision + 1;\n        Bench.commit(domain);\n"
          "        return true;\n", 1,
          "Prints @commit for every stored record (one println more per save)."),
-        ("NextSetApp.mc", "Attention.vibrate(", "Bench.vibrate(", 4, "Prints @buzz for every vibration."),
+        ("NextSetApp.mc", "Attention.vibrate(", "Bench.vibrate(", 5, "Prints @buzz for every vibration."),
     ]
 
 

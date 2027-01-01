@@ -73,9 +73,11 @@ class NextSetApp extends Application.AppBase {
             // Unreadable: the hint shows again.
         }
         var version = Breadcrumb.versionCode(WatchUi.loadResource($.Rez.Strings.AppVersion) as String);
-        Breadcrumb.onLaunch(version);
+        var stopped = Breadcrumb.onLaunch(version);
         // Work that stopped the app does not start by itself again.
-        controller.holdAfterCrash(Breadcrumb.hold(Breadcrumb.last(), version));
+        var hold = Breadcrumb.hold(Breadcrumb.last(), version);
+        // The link is held for the workout that was running then, not for later ones.
+        controller.holdAfterCrash(hold == Breadcrumb.HOLD_LIVE && !stopped ? Breadcrumb.HOLD_NONE : hold);
         controller.migratePrefs();
         controller.restoreWebhookNotice();
         controller.resumeUploads();
@@ -353,6 +355,18 @@ class NextSetApp extends Application.AppBase {
         }
         if (double && _timerStarted) {
             _buzzRepeatAt = BuzzLogic.repeatAt(System.getTimer());
+        }
+    }
+
+    // The phone ended the workout: the medium length, never from the tick.
+    public function buzzPhoneEnded() as Void {
+        if (!controller().vibrationEnabled() || !(Attention has :vibrate)) {
+            return;
+        }
+        try {
+            Attention.vibrate([new Attention.VibeProfile(100, 400)]);
+        } catch (error) {
+            // The screen opens without it.
         }
     }
 

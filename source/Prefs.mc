@@ -12,6 +12,7 @@ module Prefs {
     const VIBRATION = "vibration";
     const WEBHOOK = "webhookUrl";
     const SAVE_ACTIVITY = "saveGarminActivity";
+    const LIVE_SYNC = "liveSync";
 
     // Tests only: replaces the property store, so they never touch the simulator's real values.
     var override as Dictionary? = null;
@@ -90,6 +91,12 @@ module Prefs {
     function saveGarminActivity() as Boolean {
         var result = value(SAVE_ACTIVITY);
         return result instanceof Boolean ? result as Boolean : true;
+    }
+
+    // "Live workout": 0 off, 1 send sets.
+    function liveSync() as Number {
+        var result = value(LIVE_SYNC);
+        return result instanceof Number && result == 1 ? 1 : 0;
     }
 
     function step(id as String, allowed as Array<Number>, fallback as Number) as Number {

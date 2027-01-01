@@ -1,0 +1,12 @@
+{
+    "about": "A discarded workout stays open in Liftosaur. Check 4 must fail.",
+    "scenario": "live-discard",
+    "check": "4",
+    "patches": [
+        {
+            "file": "LiveLink.mc",
+            "old": "            _store.saveLive(next);\n            _discard = next;\n",
+            "new": ""
+        }
+    ]
+}

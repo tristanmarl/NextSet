@@ -52,7 +52,7 @@ module CrashGuardTests {
 
     (:test)
     function testHoldPerStep(logger as Test.Logger) as Boolean {
-        var expected = [0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 3, 0, 0, 0];
+        var expected = [0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 3, 0, 0, 4, 4, 4, 0];
         var ok = true;
         for (var step = 0; step < expected.size(); step++) {
             var held = Breadcrumb.hold([step, 1, 1, 40, 3, VERSION], VERSION);

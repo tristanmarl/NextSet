@@ -549,6 +549,16 @@ module Model {
             (values["setTimerLeft"] == null || values["setTimer"] != null);
     }
 
+    // A row that opens a set again ("completed" => null): a deletion after it was sent live.
+    function validReopenSet(set as Object?) as Boolean {
+        if (!(set instanceof Dictionary)) {
+            return false;
+        }
+        var item = set as Dictionary;
+        return item.hasKey("completed") && item["completed"] == null && item["append"] != true &&
+            validMappedIds(item);
+    }
+
     function validJobWarmups(warmups as Object?, type as Object?, job as Dictionary) as Boolean {
         if (warmups == null) {
             return true;
@@ -652,6 +662,11 @@ module Model {
                 sameString(state, Liftosaur.STATE_FINISH) || sameString(state, Liftosaur.STATE_BLOCKED) ||
                 sameString(state, Liftosaur.STATE_DONE)) ||
             !validText(job["lastError"], 48, true) ||
+            !(job["live"] == null || job["live"] instanceof Boolean) ||
+            !(job["linked"] == null || job["linked"] instanceof Boolean) ||
+            !(job["phoneDone"] == null || job["phoneDone"] instanceof Boolean) ||
+            (job["joinedStart"] != null && (!validEpochMillis(job["joinedStart"]) ||
+                (job["joinedStart"] as Long) > (job["endTime"] as Long))) ||
             !(exercises instanceof Array) || (exercises as Array).size() < 1 ||
             (exercises as Array).size() > MAX_ENTRIES ||
             (substitutions != null && (!(substitutions instanceof Array) ||
@@ -765,7 +780,7 @@ module Model {
             }
             var mappedSets = mapped as Array;
             for (var i = 0; i < mappedSets.size(); i++) {
-                if (!validMappedSet(mappedSets[i])) {
+                if (!validMappedSet(mappedSets[i]) && !validReopenSet(mappedSets[i])) {
                     return false;
                 }
             }

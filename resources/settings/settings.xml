@@ -32,4 +32,10 @@
     <setting propertyKey="@Properties.saveGarminActivity" title="@Strings.SettingSaveActivity">
         <settingConfig type="boolean" />
     </setting>
+    <setting propertyKey="@Properties.liveSync" title="@Strings.SettingLive">
+        <settingConfig type="list">
+            <listEntry value="0">@Strings.LiveOff</listEntry>
+            <listEntry value="1">@Strings.LiveSend</listEntry>
+        </settingConfig>
+    </setting>
 </settings>

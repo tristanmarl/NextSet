@@ -10,6 +10,22 @@ module Liftosaur {
     const STATE_BLOCKED = "blocked";
     const STATE_DONE = "done";
 
+    // Live workout: the link's "state" in the record "live".
+    const LIVE_OFF = "off";
+    const LIVE_WAITING = "waiting";
+    const LIVE_OPENING = "opening";
+    const LIVE_OPEN = "open";
+    const LIVE_JOINED = "joined";
+    const LIVE_ENDED = "ended";
+    const LIVE_DISCARD = "discard";
+    // Reasons of LIVE_ENDED.
+    const LIVE_PHONE_FINISHED = "finished on phone";
+    const LIVE_PHONE_DELETED = "deleted on phone";
+    // In place of a set's confirmed text: sent as logged, deleted on the watch by Save.
+    const LIVE_DELETED = "deleted";
+    // In place of a set's confirmed text: sent, without an answer that could be read.
+    const LIVE_UNKNOWN = "unknown";
+
     // History upload status (besides STATE_DONE).
     const STATUS_SKIPPED = "skipped";
     const STATUS_PENDING = "pending";
@@ -39,6 +55,17 @@ module Liftosaur {
     const REQ_UPLOAD_RESUME_SETS = "upload_resume_sets";
     const REQ_UPLOAD_SETS = "upload_sets";
     const REQ_UPLOAD_FINISH = "upload_finish";
+    const REQ_LIVE_PREVIEW = "live_preview";
+    const REQ_LIVE_HISTORY = "live_history";
+    const REQ_LIVE_START = "live_start";
+    const REQ_LIVE_CURRENT = "live_current";
+    const REQ_LIVE_SETS = "live_sets";
+    const REQ_LIVE_DISCARD = "live_discard";
+    // After the phone ended the workout: finished or deleted there.
+    const REQ_LIVE_ENDED = "live_ended";
+    // At the launch after a live workout: are its sets still in Liftosaur's record.
+    const REQ_LIVE_VERIFY = "live_verify";
+    const REQ_UPLOAD_CURRENT = "upload_current";
     // The sync webhook (not Liftosaur; same transport and one-request rule).
     const REQ_WEBHOOK = "webhook";
     const REQ_WEBHOOK_TEST = "webhook_test";
@@ -50,4 +77,9 @@ module Liftosaur {
     const ERR_ALREADY_ACTIVE = "workout_already_active";
     const ERR_START_TIME_TAKEN = "workout_start_time_taken";
     const ERR_DAY_NOT_FOUND = "day_not_found";
+    const ERR_NO_ACTIVE_WORKOUT = "no_active_workout";
+    const ERR_SET_NOT_FOUND = "set_not_found";
+    const ERR_ENTRY_NOT_FOUND = "entry_not_found";
+    const ERR_AMBIGUOUS_ENTRY = "ambiguous_entry";
+    const ERR_MISSING_SET_INPUT = "missing_set_input";
 }

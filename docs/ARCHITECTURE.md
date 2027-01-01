@@ -129,7 +129,7 @@ The web callback only validates a preview or start reply. The job is loaded and 
 
 One `/workout/sets` request carries up to `Model.MAX_MAPPED_SETS` (108) sets, logged warmups included, because sets added on the watch count only against the 60 working sets.
 
-`/workout/start` with our program, week, day and startTime answers 200 with the live workout when it is ours (Liftosaur's `ApiV1_startWorkout`). So `409 workout_already_active` is a different open workout: the job is `blocked`. There is no `/workout/current` request. Request purposes exist only in memory.
+`/workout/start` with our program, week, day and startTime answers 200 with the live workout when it is ours (Liftosaur's `ApiV1_startWorkout`). So `409 workout_already_active` is a different open workout: the job is `blocked`. The upload makes no `/workout/current` request (only the live link does). Request purposes exist only in memory.
 
 A `-402` / `-403` reply to `/workout/sets` or `/workout/finish` counts as applied (both are idempotent; a finish replay returns the summary). One to `/workout/start` or the preview is `Err.WORKOUT_UPLOAD_RESPONSE_TOO_LARGE` (skip the upload).
 
@@ -172,6 +172,24 @@ No routines in memory: the config (`readConfig`) holds settings, counters and `r
 ### Clock checkpoint
 
 The 30 s workout clock checkpoint writes only the small `ckpt` key (`[sessionId, time]`). Recovery uses it when it is newer than the session's own `lastCheckpointAt` and not in the future.
+
+### Live workout
+
+Setting `liveSync` = "Send sets" (`docs/LIVE_WORKOUT_PLAN.md`, step 1). Off: no record and no live request. `LiveLogic` is the pure part, `LiveLink` runs it. `LiftosaurSync` owns the link and lends it the one request slot, the one timer (`_liveDue`) and `liveSend`, which changes no error code, notice or upload retry. Live requests time out after 30 s.
+
+- **Hooks:** START (setting and key are read there only), every session commit (only sets the due time to 3 s later), `finish`, finalization (`saving` / `discarded`) and `resumeUploads` (launch with a running workout or a pending discard).
+- **Quiet times:** `LiveLogic.quietWaitMs`: nothing within 3 s of a commit (logging a set vibrates), from 3 s before to 3 s after an expected vibration, or during a timed set. Replies are only noted in the web callback; checking, mapping and every storage write run from the timer.
+- **Order:** a pending discard, then older uploads (`liveTurn`), then the running workout. A record whose upload is still queued is not overwritten: the new workout waits.
+- **Opening:** preview, the same-day look at the history, `/workout/start` with the session's start. `workout_already_active`: `/workout/current`; the same day started up to 3 h before is joined, anything else is tried again after 5 minutes.
+- **Sending:** a set is sent when its text differs from the text last confirmed, at most 30 per request. Sets with an open question wait (`holdSet` / `releaseSets`). Without a readable answer they are confirmed as "unknown", which differs from everything. A refused batch goes one by one; three refused sets or another 4xx turn the link off.
+- **Record:** the plain key `live`: state, Liftosaur set ids and the confirmed text per set (format in `LiveLogic`). `Store.loadLive` returns it only for its session, `loadAnyLive` for a discard.
+- **Save:** `markDeleted`, then the job gets `live` (no finish notes) and, when joined, `joinedStart` (`UploadLogic.startOf`). `mapLive` maps the start reply by set id: sets Liftosaur has as last sent are left alone, `"completed" => null` opens a deleted one, and an empty `setsBody` goes straight to finish. With a record the upload is mapped in four callbacks (record, job, mapping, save and send).
+- **Discard:** state `discard`, then `DELETE /workout/current` with the start time; `no_active_workout` counts as done. It survives a restart.
+- **Finished or discarded on the phone** (`no_active_workout`, or `workout_start_time_taken` while opening): state `ended`. `GET /history?limit=1&cursor=<start + 1>` tells which: a record with that start is "finished", none is "deleted", no readable answer counts as finished. 3.2 s later, over the Overview or a set screen only (`Navigator.phoneEnded`), one vibration and the finish choice with its reason and Save or Discard selected; once per workout. At Save the job gets no set ids: finished goes straight to the history (`phoneDone`, no preview), deleted uploads as without a link.
+- **Check after the finish:** `LiveLogic.missingSets` compares the watch's stored history with the record: working sets counted per exercise name, so corrections and additions do not count; silent about what may have been swapped. It runs when the upload of a live workout (`linked`) finds the record already there, and else once at the next launch (key `liveCheck`, one `GET /history?limit=1`). "3 sets missing in Liftosaur" on Home and the summary, names in Diagnostics.
+- **Joining at upload:** a `linked` job whose start gets `workout_already_active` asks `GET /workout/current`; the same day started up to 3 h before its START is joined (`joinedStart`), anything else blocks as before.
+- A record whose set ids the start reply does not know at all (deleted on the phone, started again) is ignored by `mapLive`.
+- **Diagnostics:** "Live: open, 14 sets sent", reply times and lowest free memory; stored at Save / Discard in `diag.live`.
 
 ### Drafts
 
@@ -376,6 +394,7 @@ Hooks (only these):
 | `runPendingStep` around `runPendingStepBody` | 3 projection, 4 routine commit, 5 journal commit |
 | `applyRoutineSync` in `advanceRoutineSync` | 6 |
 | `SessionController.advanceFinalization` around `advanceFinalizationBody`, and the `saveRecording()` call | 10, 11 |
+| `LiveLink`: checking and mapping a live reply, finding and sending sets, the reply to sent sets | 13, 14, 15; after one the workout resumes with the link off |
 
 Step 1 is no longer written (the name stays for crumbs left by older versions); 2 and 3 cover the sync replies. Step 12 (history) is reserved, unused. `Breadcrumb.at(week, day)` runs when a day request goes out (memory only). `NextSetApp.onStop` calls `leave`. Never add hooks to onTick, rest/alert code, the set-logging press or `updateDraft`.
 
