@@ -166,4 +166,100 @@ module WarmupTests {
                 ((noneStarted["setsBody"] as Dictionary)["sets"] as Array).size() == 2,
                 "unlogged warmups add nothing to the upload");
     }
+
+    // The fixture session plus a second exercise "Press" with one warmup and no working set.
+    function warmupOnlySession(start as Number, end as Number) as Dictionary {
+        var session = Phase2Tests.phase2UploadSession("weight", false, start, end);
+        var done = Phase2Tests.phase2Completed(5000, 4, null, end - 3);
+        done["slot"] = Model.WARMUP_BASE;
+        (session["exercises"] as Array).add({"entryId" => "e2", "liftosaurEntryId" => "press-id",
+            "exerciseId" => "lift-press", "name" => "Press", "loadType" => "weight",
+            "unilateral" => false, "liftosaurPlannedSetCount" => 1,
+            "slots" => [{"completed" => null}],
+            "warmupSlots" => [{"draft" => null, "completed" => done}]});
+        return session;
+    }
+
+    function warmupOnlyReply(startTime as Long) as Dictionary {
+        var reply = Phase2Tests.phase2ApiWorkout("DayBx", startTime, "Row", false, false, "plan");
+        var entries = (Catalog.workoutFromReply(reply) as Dictionary)["entries"] as Array;
+        entries.add({"entryId" => "press-id", "exerciseId" => "press", "equipment" => "barbell",
+            "name" => "Press", "superset" => null,
+            "warmupSets" => [Phase2Tests.phase2ApiSet("press-warm", 0, "40kg", 5, null, false, true)],
+            "sets" => [Phase2Tests.phase2ApiSet("press-one", 0, "60kg", 5, null, false, false)]});
+        return reply;
+    }
+
+    (:test)
+    function testWarmupOnlyExerciseIsUploaded(logger as Test.Logger) as Boolean {
+        var end = 1790752201;
+        var job = UploadLogic.makeJob(warmupOnlySession(1790752141, end)) as Dictionary;
+        var exercises = job["exercises"] as Array;
+        if (exercises.size() != 2) {
+            return WorkoutTests.check(logger, false, "the warmup-only exercise is in the job");
+        }
+        var press = exercises[1] as Dictionary;
+        var empty = (press["sets"] as Array).size() == 0;
+        var valid = Model.validUpload(job);
+        var reply = warmupOnlyReply(job["startTime"] as Long);
+        var preview = UploadMaps.previewMaps(job, reply);
+        var started = UploadMaps.withStartedWorkout(job, reply) as Dictionary;
+        var rows = (started["setsBody"] as Dictionary)["sets"] as Array;
+        var row = null;
+        for (var i = 0; i < rows.size(); i++) {
+            if (Model.sameString((rows[i] as Dictionary)["setId"], "press-warm")) {
+                row = rows[i] as Dictionary;
+            }
+        }
+        var sent = row != null && Model.sameString(row["entryId"], "press-id");
+        var completed = row == null ? null : (row as Dictionary)["completed"] as Dictionary;
+        var values = completed != null && completed["reps"] == 4 &&
+            Model.sameString(completed["weight"], "50kg") && completed["userVars"] == null;
+        return WorkoutTests.check(logger, empty && valid && preview,
+                "a job exercise with warmups and no working set is valid") &&
+            WorkoutTests.check(logger, sent && values,
+                "its warmup goes out with the reply's entry and set id");
+    }
+
+    (:test)
+    function testWarmupsAloneGiveNoJob(logger as Test.Logger) as Boolean {
+        var session = warmupOnlySession(1790752141, 1790752201);
+        var exercises = session["exercises"] as Array;
+        session["exercises"] = [exercises[1]];
+        return WorkoutTests.check(logger, UploadLogic.makeJob(session) == null,
+            "a workout without a working set is not uploaded");
+    }
+
+    (:test)
+    function testJobExerciseWithNothingLoggedIsRefused(logger as Test.Logger) as Boolean {
+        var job = UploadLogic.makeJob(warmupOnlySession(1790752141, 1790752201)) as Dictionary;
+        var press = (job["exercises"] as Array)[1] as Dictionary;
+        press["warmups"] = [];
+        var emptyList = Model.validUpload(job);
+        press.remove("warmups");
+        var noList = Model.validUpload(job);
+        return WorkoutTests.check(logger, !emptyList && !noList,
+            "an exercise with neither sets nor warmups is refused");
+    }
+
+    (:test)
+    function testWarmupOnlyExerciseNeverBlocksOrFinishesAlone(logger as Test.Logger) as Boolean {
+        var job = UploadLogic.makeJob(warmupOnlySession(1790752141, 1790752201)) as Dictionary;
+        // The plan's Press is a timed set now: its warmup is left out, the rest goes up.
+        var changed = warmupOnlyReply(job["startTime"] as Long);
+        var entries = (Catalog.workoutFromReply(changed) as Dictionary)["entries"] as Array;
+        var pressEntry = entries[1] as Dictionary;
+        pressEntry["sets"] = [Phase2Tests.phase2ApiSet("press-one", 0, "0kg", 1, 35, false, false)];
+        var started = UploadMaps.withStartedWorkout(job, changed);
+        var leftOut = started != null && started["missed"] instanceof Array &&
+            (((started as Dictionary)["setsBody"] as Dictionary)["sets"] as Array).size() == 2;
+        // Row is gone from the plan: only the warmup would remain.
+        var gone = warmupOnlyReply(job["startTime"] as Long);
+        var workout = Catalog.workoutFromReply(gone) as Dictionary;
+        workout["entries"] = [(workout["entries"] as Array)[1]];
+        var alone = UploadMaps.withStartedWorkout(job, gone);
+        return WorkoutTests.check(logger, leftOut,
+                "a changed warmup-only exercise does not stop the upload") &&
+            WorkoutTests.check(logger, alone == null, "warmups alone never map to a workout");
+    }
 }

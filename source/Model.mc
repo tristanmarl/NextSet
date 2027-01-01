@@ -672,6 +672,9 @@ module Model {
             var exercise = items[i] as Dictionary;
             var sets = exercise["sets"];
             var type = exercise["loadType"];
+            var warmups = exercise["warmups"];
+            // No working set is fine only next to logged warmups.
+            var warmedUp = warmups instanceof Array && (warmups as Array).size() > 0;
             if (!validId(exercise["entryId"]) ||
                 !validText(exercise["liftosaurEntryId"], 64, true) ||
                 !validNonblankText(exercise["name"], 64) ||
@@ -682,7 +685,7 @@ module Model {
                 (exercise["unit"] != null && !validUnit(exercise["unit"])) ||
                 (exercise["userVars"] != null && !validUserVars(exercise["userVars"])) ||
                 !inRange(exercise["plannedSetCount"], 1, MAX_SETS, false) ||
-                !(sets instanceof Array) || (sets as Array).size() < 1 ||
+                !(sets instanceof Array) || (sets as Array).size() < 1 && !warmedUp ||
                 (sets as Array).size() > MAX_SETS) {
                 return false;
             }
@@ -727,7 +730,7 @@ module Model {
                 previousSet = set["set"] as Number;
             }
             totalSets += values.size();
-            if (!validJobWarmups(exercise["warmups"], type, job)) {
+            if (!validJobWarmups(warmups, type, job)) {
                 return false;
             }
         }

@@ -123,7 +123,7 @@ The persisted queue holds at most four workouts and retries across launches. A f
 
 ### Preview, start, sets
 
-A job in state `start` first does a non-mutating `GET /workout/next` and POSTs `/workout/start` only if `UploadLogic.mapChecked` accepts it. A mismatch stores `lastError=program_changed` (`Err.WORKOUT_UPLOAD_MAPPING`), not `blocked`.
+A job in state `start` first does a non-mutating `GET /workout/next` and POSTs `/workout/start` only if `UploadLogic.mapChecked` accepts it. A mismatch stores `lastError=program_changed` (`Err.WORKOUT_UPLOAD_MAPPING`), not `blocked`. An exercise with logged warmups and no working set is in the job with empty `sets`: its mismatch is no failure (it is listed in `missed`), and warmups alone never map to a workout.
 
 The web callback only validates a preview or start reply. The job is loaded and mapped by staged timer steps (`mapUploadReply`), and `busy()` blocks everything else until then. The reply to `/workout/sets` is not read but is as large as the day, so the job is also saved by that step, after the reply is gone (both together ran out of memory on the 512 KB fr255).
 

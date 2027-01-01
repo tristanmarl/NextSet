@@ -122,7 +122,9 @@ module UploadLogic {
                     "appendId" => appendId
                 });
             }
-            if (sets.size() > 0) {
+            var warmupRows = completedWarmupRows(exercise, type, start, end);
+            // Logged warmups go up even when no working set of the exercise was logged.
+            if (sets.size() > 0 || warmupRows.size() > 0) {
                 var jobExercise = {
                     "entryId" => exercise["entryId"],
                     "liftosaurEntryId" => liftEntryId,
@@ -134,7 +136,6 @@ module UploadLogic {
                     "plannedSetCount" => planned,
                     "sets" => sets
                 };
-                var warmupRows = completedWarmupRows(exercise, type, start, end);
                 if (warmupRows.size() > 0) {
                     jobExercise["warmups"] = warmupRows;
                 }
@@ -498,6 +499,7 @@ module UploadLogic {
         var missed = [];
         next.remove("missed");
         var usedIds = {};
+        var working = 0;
         for (var e = 0; e < entries.size(); e++) {
             var source = entries[e] as Dictionary;
             var rawWorking = workingSets(source);
@@ -532,6 +534,7 @@ module UploadLogic {
             var nameMatches = 0;
             var savedName = saved["name"];
             var savedLiftId = saved["liftosaurEntryId"];
+            var performed = saved["sets"] as Array;
             for (var p = 0; p < entries.size(); p++) {
                 var candidate = entries[p] as Dictionary;
                 if (!Model.sameString(candidate["name"], savedName)) {
@@ -543,7 +546,9 @@ module UploadLogic {
                     break;
                 }
             }
-            if (found < 0 && nameMatches == 1) {
+            // Warmups alone do not take an entry by name: a later exercise may need it for its
+            // working sets.
+            if (found < 0 && nameMatches == 1 && performed.size() > 0) {
                 for (var p = 0; p < entries.size(); p++) {
                     if (Model.sameString((entries[p] as Dictionary)["name"], savedName)) {
                         found = claimed[p] == 0 ? p : -1;
@@ -567,6 +572,11 @@ module UploadLogic {
                     Model.sameString(savedType, "bodyweight") &&
                     !(Model.sameString(liveType, "bodyweight") && weightless(source))) ||
                 liveUnilateral(source) != (saved["unilateral"] == true)) {
+                // Warmups alone never stop the workout's upload: they are left out.
+                if (performed.size() == 0) {
+                    addMissed(missed, job["substitutions"], savedName);
+                    continue;
+                }
                 return null;
             }
             var plans = workingSets(source);
@@ -574,7 +584,6 @@ module UploadLogic {
                 addMissed(missed, job["substitutions"], savedName);
                 continue;
             }
-            var performed = saved["sets"] as Array;
             for (var s = 0; s < performed.size(); s++) {
                 var set = performed[s] as Dictionary;
                 var setNumber = set["set"] as Number;
@@ -606,6 +615,7 @@ module UploadLogic {
                 }
                 if (Model.validMappedIds(mapped)) {
                     bodySets.add(mapped);
+                    working++;
                 }
             }
             // Warmups map by position onto the entry's warmupSets; a count mismatch is never a
@@ -633,7 +643,8 @@ module UploadLogic {
                 extraWarmups.add((saved["name"] as String) + " x" + extraCount.toString());
             }
         }
-        if (bodySets.size() == 0) {
+        // Warmups alone must not finish the day: that would advance the program.
+        if (working == 0) {
             return null;
         }
         if (extraWarmups.size() > 0) {
