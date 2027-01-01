@@ -2,6 +2,14 @@
 
 NextSet is an unofficial companion for Liftosaur. It is not made or endorsed by Liftosaur and needs Liftosaur Premium for API access.
 
+## 0.8.0
+- **A reminder when a workout is not uploaded yet.** If you close NextSet while an upload is waiting, the watch asks once "Workout not uploaded. Open NextSet?" when the phone is connected again. Yes opens NextSet and the upload continues. This needs the new **Background** permission; it only checks whether the phone is connected and sends nothing.
+- **No workout twice.** When Liftosaur already has the same day, for example because you finished it on the phone and also logged it on the watch, NextSet asks before uploading: skip the upload or add it again. Before, the day was added twice and its progression ran twice.
+- **Warmups are no longer lost.** Warmups of an exercise without a logged working set were left out of the upload.
+- **Uploads of very long workouts work.** A day at the limit of 60 sets with a set added on the watch was refused every time. Workouts refused by an older version upload the next time you open NextSet.
+- **An incomplete reply no longer stops an upload.** When Liftosaur's answer arrives cut off, NextSet tries again later.
+- **Weight steps land on round numbers.** From an uneven weight the first press goes to the next round one: 102.5 lb becomes 105, then 110. On the way back 102.5 comes up again.
+
 ## 0.7.0
 - **Settings on the phone.** The Liftosaur key, default rest, weight step (kg and lb) and vibration are now in NextSet's settings in Garmin Connect, so you can paste the key instead of typing it on the watch. The first sync starts by itself.
 - **Exercises without a planned weight ask for it.** A program line such as `Triceps Dip, Leverage Machine / 2x12` was treated as a bodyweight exercise and uploaded with 0 kg. NextSet now starts at your last logged weight, or asks for the weight before the first set. Real bodyweight exercises stay as they are.
