@@ -171,14 +171,34 @@ function noise(r: Random): Step[] {
 }
 
 // What the phone's user does to the open workout. Only what leaves no doubt about the result: no
-// un-tick (a set the watch logged is sent again within 60 s), no removed set that is done, nothing
-// that changes what the watch has not logged yet in a way only it can see (targets, typed values).
+// un-tick (a set the watch logged is sent again within 60 s), no removed set or exercise that is
+// done, never the last exercise, stay below 12 exercises, nothing that changes what the watch has
+// not logged yet in a way only it can see (targets, typed values).
+const extraExercises: [string, string][] = [
+  ["legPress", "leverageMachine"],
+  ["chestPress", "leverageMachine"],
+  ["bicepCurl", "dumbbell"],
+  ["squat", "barbell"],
+];
+
 function phoneChange(r: Random): unknown[] {
-  const what = r.pick(["tick", "tick", "correct", "correct", "addset", "addwarmup", "delset"]);
+  const what = r.pick([
+    "tick", "tick", "correct", "correct", "addset", "addwarmup", "delset",
+    "addopenexercise", "delopenexercise", "move",
+  ]);
   const e = r.int(0, 2);
   const s = r.int(0, 2);
   if (what === "correct") {
     return [what, e, s, r.int(3, 10), 5 * r.int(2, 30)];
+  }
+  if (what === "addopenexercise") {
+    return [what, ...r.pick(extraExercises)];
+  }
+  if (what === "delopenexercise") {
+    return [what, e];
+  }
+  if (what === "move") {
+    return [what, e, (e + r.int(1, 2)) % 3];
   }
   return what === "addset" || what === "addwarmup" ? [what, e] : [what === "delset" ? "delopen" : what, e, s];
 }

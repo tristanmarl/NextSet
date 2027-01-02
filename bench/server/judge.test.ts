@@ -115,6 +115,16 @@ test("Liftosaur's entry id works as well as NextSet's", () => {
   expect(failing({ lines: replace('"e1"', '"squat_barbell"') })).toEqual([]);
 });
 
+test("lift names the exercise even when entry is not in the plan", () => {
+  const withLift = (l: string[]) =>
+    l.map((x) =>
+      x.startsWith("@logged") || x.startsWith("@set")
+        ? x.replace('"entry":"e1"', '"entry":"e9","lift":"squat_barbell"')
+        : x
+    );
+  expect(failing({ lines: withLift })).toEqual([]);
+});
+
 test("an empty output fails every check but 4, which needs none of it", () => {
   expect(failing({ lines: () => [] })).toEqual(["1", "2", "3", "5", "6", "7"]);
 });
@@ -536,5 +546,128 @@ describe("receive: the watch takes over from the phone", () => {
     const saved: Expect = { receive: true, saved: true };
     expect(run(() => {}, lines(), saved)).toEqual([]);
     expect(run((s) => s.records.push({ ...s.records[0], id: 5, entries: [] }), lines(), saved)).toEqual(["4"]);
+  });
+
+  describe("exercises added, removed and moved", () => {
+    const addedSet = {
+      session: "s1",
+      entry: "e4",
+      lift: "curl_added",
+      sid: "c1",
+      slot: 0,
+      warmup: false,
+      reps: 10,
+      repsLeft: null,
+      weight: "20kg",
+      sec: null,
+      secLeft: null,
+    };
+    const withAddedLog = (l: string[]) => {
+      const base = lines()(l);
+      const at = base.findIndex((x) => x.includes('"FinishChoice"'));
+      const logSeq = [
+        line("press", { key: "start", view: "Exercise" }),
+        line("logged", addedSet),
+        line("commit", { domain: "active" }),
+      ];
+      const end = base.findIndex((x) => x.startsWith("@state"));
+      return [
+        ...base.slice(0, at),
+        ...logSeq,
+        ...base.slice(at, end),
+        line("set", { ...addedSet, name: "Bicep Curl", done: true }),
+        ...base.slice(end),
+      ];
+    };
+    const addInLift = (reps: number) => (s: State) => {
+      s.records[0].entries.push({ entryId: "curl_added", warmups: [], sets: [{ ...lifted(reps, 20), id: "c1" }] });
+    };
+
+    test("an added exercise logged on the watch counts in checks 1 to 3", () => {
+      expect(run(addInLift(10), withAddedLog)).toEqual([]);
+      expect(run(() => {}, withAddedLog)).toEqual(["1", "3"]);
+      expect(run(addInLift(8), withAddedLog)).toEqual(["1", "3"]);
+      expect(run(addInLift(10))).toEqual(["2", "3"]);
+    });
+
+    test("an added exercise ticked on the phone must be in the watch's history", () => {
+      const phoneAdded = (s: State) => {
+        addInLift(10)(s);
+        s.phoneSets = [
+          { week: 1, day: 1, entryId: "curl_added", warmup: false, index: 0, id: "c1", step: 9, gone: false, set: lifted(10, 20) },
+        ];
+      };
+      const withHistory = (l: string[]) => {
+        const base = lines()(l);
+        const end = base.findIndex((x) => x.startsWith("@state"));
+        return [...base.slice(0, end), line("set", { ...addedSet, name: "Bicep Curl", done: true }), ...base.slice(end)];
+      };
+      expect(run(phoneAdded, withHistory)).toEqual([]);
+      expect(run(phoneAdded)).toEqual(["3"]);
+    });
+
+    test("an exercise removed on the phone without watch-logged sets must not be in Liftosaur or watch history", () => {
+      const removed = (s: State) => {
+        s.plans[0].entries.push({ entryId: "bench_barbell", name: "Bench Press", sets: 1, warmups: 0 });
+        s.phoneRemoved = [{ week: 1, day: 1, entryId: "bench_barbell", step: 9 }];
+      };
+      expect(run(removed)).toEqual([]);
+      expect(
+        run((s) => {
+          removed(s);
+          s.records[0].entries.push({ entryId: "bench_barbell", warmups: [], sets: [lifted(0, 0, false)] });
+        })
+      ).toEqual(["2"]);
+      const keptOpen = (l: string[]) => {
+        const base = lines()(l);
+        const end = base.findIndex((x) => x.startsWith("@state"));
+        const openBench = line("set", {
+          session: "s1",
+          entry: "e2",
+          lift: "bench_barbell",
+          name: "Bench Press",
+          slot: 0,
+          warmup: false,
+          done: false,
+          reps: null,
+          repsLeft: null,
+          weight: null,
+          sec: null,
+          secLeft: null,
+        });
+        return [...base.slice(0, end), openBench, ...base.slice(end)];
+      };
+      expect(run(removed, keptOpen)).toEqual(["3"]);
+    });
+
+    test("an exercise removed after sets were logged on the watch must stay in watch history", () => {
+      const removedLogged = (s: State) => {
+        s.phoneRemoved = [{ week: 1, day: 1, entryId: "squat_barbell", step: 9 }];
+        s.records[0].entries = [{ entryId: "curl_added", warmups: [], sets: [{ ...lifted(10, 20), id: "c1" }] }];
+        s.phoneSets = [
+          { week: 1, day: 1, entryId: "curl_added", warmup: false, index: 0, id: "c1", step: 9, gone: false, set: lifted(10, 20) },
+        ];
+      };
+      const withCurl = (l: string[]) => {
+        const base = lines()(l);
+        const end = base.findIndex((x) => x.startsWith("@state"));
+        return [...base.slice(0, end), line("set", { ...addedSet, name: "Bicep Curl", done: true }), ...base.slice(end)];
+      };
+      const missingSquat: Expect = {
+        ...expected,
+        missing: [
+          { exercise: 0, set: 0, warmup: true },
+          { exercise: 0, set: 0 },
+          { exercise: 0, set: 1 },
+        ],
+      };
+      expect(run(removedLogged, withCurl, missingSquat)).toEqual([]);
+      const droppedSquat = (l: string[]) => withCurl(l).filter((x) => !(x.startsWith("@set") && x.includes('"entry":"e1"')));
+      expect(run(removedLogged, droppedSquat, missingSquat)).toEqual(["3"]);
+    });
+
+    test("9: a list change that opens FinishChoice fails check 9", () => {
+      expect(run(() => {}, lines(undefined, { view: "FinishChoice" }))).toEqual(["9"]);
+    });
   });
 });

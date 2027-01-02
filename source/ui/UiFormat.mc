@@ -21,9 +21,10 @@ module UiFormat {
     }
 
     // Big centred value such as "55 kg × 9": parts are [text, kind] with kind "num" (big number
-    // font), "unit" (small text) or "sep" (small text with spaces). `focus` is the index of the
-    // part drawn yellow and underlined (-1 for none). Numbers shrink until the row fits; parts
-    // share a baseline. Returns [left, right, top, bottom] of the drawn row (for tap targets).
+    // font), "unit" (small text with leading space), "sep" (small text with spaces) or "plain"
+    // (small text without extra space). `focus` is the index of the part drawn yellow and
+    // underlined (-1 for none). Numbers shrink until the row fits; parts share a baseline.
+    // Returns [left, right, top, bottom] of the drawn row (for tap targets).
     function drawBig(dc as Dc, parts as Array, cy as Number, focus as Number,
                      color as Number) as Array<Number> {
         return drawBigFrom(dc, parts, cy, focus, color, 0);
@@ -172,14 +173,15 @@ module UiFormat {
             }
             return [[draft["durationSec"].toString(), "num"], ["s", "unit"]];
         }
-        var reps = [repsText(exercise, slot), "num"];
+        var reps = repsText(exercise, slot);
+        var repsPart = [reps, Model.sameString(reps, NO_LOAD) ? "plain" : "num"];
         if (Model.sameString(type, "bodyweight")) {
-            return [["BW", "unit"], ["×", "sep"], reps];
+            return [["BW", "unit"], ["×", "sep"], repsPart];
         }
-        // The number fonts hold digits and few signs, so the dash uses the unit font.
+        // The number fonts hold digits and few signs, so the dash uses the small font.
         var load = draftLoad(exercise, draft["load100"] as Number);
         return [[load, Model.sameString(load, NO_LOAD) ? "unit" : "num"],
-            [unit(exercise) + (Model.sameString(type, "assistance") ? " assist" : ""), "unit"], ["×", "sep"], reps];
+            [unit(exercise) + (Model.sameString(type, "assistance") ? " assist" : ""), "unit"], ["×", "sep"], repsPart];
     }
 
     // Return the bottom of the font box so the next row cannot erase this one.
@@ -336,11 +338,35 @@ module UiFormat {
         return draft["durationSec"].toString() + " sec";
     }
 
-    // Reps of a set's draft, "3+" for an AMRAP working set.
+    // Reps of a set's draft, "–" while reps were never entered (askReps), "3+" for AMRAP.
     function repsText(exercise as Dictionary, slotIndex as Number) as String {
         var slot = Model.slotAt(exercise, slotIndex) as Dictionary;
         var draft = slot["draft"] as Dictionary;
+        if ((slotIndex < Model.WARMUP_BASE && exercise["askReps"] == true &&
+                slot["completed"] == null) || !(draft["reps"] instanceof Number)) {
+            return NO_LOAD;
+        }
         return draft["reps"].toString() + (slot["amrap"] == true ? "+" : "");
+    }
+
+    // Position of selectedId in exercises; when it is gone, the exercise that took its place
+    // (fallback clamped to the list).
+    function selectedIndex(exercises as Array, selectedId as String?,
+                           fallback as Number) as Number {
+        if (exercises.size() == 0) {
+            return 0;
+        }
+        if (selectedId != null) {
+            for (var i = 0; i < exercises.size(); i++) {
+                if (Model.sameString((exercises[i] as Dictionary)["entryId"], selectedId)) {
+                    return i;
+                }
+            }
+        }
+        if (fallback < 0) {
+            return 0;
+        }
+        return fallback >= exercises.size() ? exercises.size() - 1 : fallback;
     }
 
     // "3" for working set 3, "W2" for the second warmup.

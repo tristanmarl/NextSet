@@ -486,6 +486,39 @@ that matches the session changes nothing at all.
 Such a change never opens the finish screen, even when it leaves no open set. Only finishing or discarding on the
 phone does.
 
+### How step 3 is built
+
+Settled 2027-01-01, where it differs from the table above it counts. Nothing new in the setting: it belongs to "Send and
+receive". Exercises are told apart by the session's own `entryId`; the record maps it to Liftosaur's entry and set ids.
+
+**Order of work.** The looks of a reply now hold every entry, unknown ones with `null` as session id. After the merge of
+the known ones (step 2, unchanged) come, each in callbacks of its own: remove, add one exercise per callback, put in order.
+Then one commit, one record and the laps as today. A change meanwhile starts it all again from the looks.
+
+| | Rule |
+| --- | --- |
+| Removed | Open sets and sets ticked on the phone go. Sets logged on the watch stay, marked `LIVE_GONE`, always, without the signs of an un-tick: one exercise with lifted sets is worth more than a tidy list. No working set left: the exercise goes, logged warmups with it (void laps). Back in a later reply: it is an exercise again |
+| Last one removed | Not taken over, "Phone change not shown": a workout keeps one exercise |
+| Present but without working sets, or not usable | Counts as present, is left alone |
+| Added | New `entryId`, a number no exercise of this workout ever had (optional session field `lastEntry`). "Last time" from the watch's own cache. Sets ticked already are logged as in step 2 |
+| No reps in the plan | Flag `askReps`, the twin of `askLoad`: "–" on the screen, START opens the editor, the value is always sent |
+| Too many (12 exercises, 10 sets, 60 in all) or not usable | That one is left out, "Phone change not shown" once; the others are taken over |
+| Order | The server's. An exercise only the watch still has stays behind the one it followed |
+| Superset | The label follows the server; the running rest is not changed |
+| Rest, last set, timed set | Of a removed exercise: as for a removed set in step 2 |
+
+**Screens.** The Overview remembers the selected exercise by `entryId`, not by position; is it gone, the one that took its
+place. The exercise screen of a removed exercise goes to the Overview. No finish screen opens by itself. "Changed on
+phone" over the Overview also when the list changed.
+
+**Upload.** The exercises of the job follow the session. If the workout is gone in Liftosaur and the day is uploaded as in
+today's app, an exercise the program does not have is named as missing, like today.
+
+| Part | Content | Needs |
+| --- | --- | --- |
+| **3a App** | `LiveMerge`, `LiveReceive`, screens, `askReps`, unit and fuzz tests, watchdog steps | – |
+| **3b Bench** | Scenarios for the table, one broken build per new check, exercises in the random runs | runs with 3a |
+
 ## What the lifter sees
 
 - **Nothing new on the set screen.** No link icon: it would not change what to do next.

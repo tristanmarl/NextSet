@@ -4,25 +4,52 @@ import type { PhoneSet } from "./judge";
 
 // What the watch has logged: per exercise [slot, reps, weight, rpe], warmups from slot 100.
 // "counts": per exercise [warmups, working sets], for compareAll.
+// "ids": Liftosaur's entry id per exercise of the watch, in the watch's order.
 export type Logged = {
   day: number;
   sets: [number, number | null, string | null, number | null][][];
   counts?: [number, number][];
+  ids?: (string | null)[];
 };
 
 const number = (weight: unknown) => Math.abs(parseFloat(String(weight ?? 0))) || 0;
 
 // The step ["do", "agrees"]: watch and Liftosaur have the same sets, done and open, with the same
-// values, whoever made them.
+// values, whoever made them. With ids, exercises are matched by id and their order is compared;
+// an exercise only the watch has (removed on the phone, with sets logged on the watch) is not a
+// difference, one that only Liftosaur has is.
 export function compareAll(workout: any, what: Logged): string | null {
   const values = compareOpen(workout, what, []);
   if (values) {
     return values;
   }
   const there = workout.entries.map((e: any) => [e.warmupSets.length, e.sets.length]);
-  return JSON.stringify(there) === JSON.stringify(what.counts)
+  if (what.ids == null) {
+    return JSON.stringify(there) === JSON.stringify(what.counts)
+      ? null
+      : `sets per exercise: ${JSON.stringify(what.counts)} on the watch, ${JSON.stringify(there)} in Liftosaur`;
+  }
+  const liftIds: string[] = workout.entries.map((e: any) => e.entryId);
+  const missing = liftIds.filter((id) => !what.ids!.includes(id));
+  if (missing.length) {
+    return `exercise ${missing[0]} is in Liftosaur, not on the watch`;
+  }
+  const liftSet = new Set(liftIds);
+  // Only an exercise with working sets logged on the watch stays after the phone removes it.
+  const extra = what.ids.findIndex(
+    (id, i) => (id == null || !liftSet.has(id)) && !(what.sets[i] ?? []).some((s) => s[0] < 100)
+  );
+  if (extra >= 0) {
+    return `exercise ${what.ids[extra] ?? extra} is on the watch, not in Liftosaur`;
+  }
+  const watchOrder = what.ids.filter((id): id is string => id != null && liftSet.has(id));
+  if (JSON.stringify(watchOrder) !== JSON.stringify(liftIds)) {
+    return `exercise order: ${JSON.stringify(watchOrder)} on the watch, ${JSON.stringify(liftIds)} in Liftosaur`;
+  }
+  const onWatch = workout.entries.map((e: any) => what.counts?.[what.ids!.indexOf(e.entryId)]);
+  return JSON.stringify(there) === JSON.stringify(onWatch)
     ? null
-    : `sets per exercise: ${JSON.stringify(what.counts)} on the watch, ${JSON.stringify(there)} in Liftosaur`;
+    : `sets per exercise: ${JSON.stringify(onWatch)} on the watch, ${JSON.stringify(there)} in Liftosaur`;
 }
 
 // workout: "workout" of GET /workout/current. what: "none" (nothing is open), "untouched" (only what
@@ -40,7 +67,13 @@ export function compareOpen(workout: any, what: "none" | "untouched" | Logged, p
   }
   const problems: string[] = [];
   workout.entries.forEach((entry: any, e: number) => {
-    const watch = new Map((what === "untouched" ? [] : (what.sets[e] ?? [])).map((s) => [s[0], s]));
+    const watchSets =
+      what === "untouched"
+        ? []
+        : what.ids != null
+          ? (what.sets[what.ids.indexOf(entry.entryId)] ?? [])
+          : (what.sets[e] ?? []);
+    const watch = new Map(watchSets.map((s) => [s[0], s]));
     const open = new Map<number, any>([
       ...entry.warmupSets.map((s: any, i: number) => [100 + i, s] as [number, any]),
       ...entry.sets.map((s: any, i: number) => [i, s] as [number, any]),

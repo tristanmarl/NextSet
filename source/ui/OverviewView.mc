@@ -5,6 +5,7 @@ import Toybox.WatchUi;
 
 class OverviewView extends WatchUi.View {
     private var _selectedIndex as Number = 0;
+    private var _selectedId as String? = null;
     private var _seenNextSetSequence as Number = 0;
     private var _message as String? = null;
 
@@ -23,12 +24,27 @@ class OverviewView extends WatchUi.View {
                     break;
                 }
             }
+            if (exercises.size() > 0) {
+                _selectedId = (exercises[_selectedIndex] as Dictionary)["entryId"] as String;
+            }
         }
+    }
+
+    // Keeps selection on the same entryId across reorders/adds, or on its replacement if gone.
+    public function syncSelection(session as Dictionary) as Void {
+        var exercises = session["exercises"] as Array;
+        _selectedIndex = UiFormat.selectedIndex(exercises, _selectedId, _selectedIndex);
+        _selectedId = exercises.size() > 0 ?
+            (exercises[_selectedIndex] as Dictionary)["entryId"] as String : null;
     }
 
     public function onShow() as Void {
         getApp().overviewShown = true;
         var controller = getApp().controller();
+        var session = controller.session();
+        if (session != null) {
+            syncSelection(session as Dictionary);
+        }
         if (controller.isWorkoutRunning()) {
             controller.liftosaurSync().live().lookSoon();
         }
@@ -52,6 +68,7 @@ class OverviewView extends WatchUi.View {
         if (exercises.size() == 0) {
             return;
         }
+        syncSelection(current);
         if (current["nextSetSequence"] instanceof Number &&
             current["nextSetSequence"] != _seenNextSetSequence) {
             _seenNextSetSequence = current["nextSetSequence"] as Number;
@@ -60,13 +77,11 @@ class OverviewView extends WatchUi.View {
                     var candidateIndex = (_selectedIndex + offset) % exercises.size();
                     if (SessionLogic.nextSlot(exercises[candidateIndex] as Dictionary) >= 0) {
                         _selectedIndex = candidateIndex;
+                        _selectedId = (exercises[_selectedIndex] as Dictionary)["entryId"] as String;
                         break;
                     }
                 }
             }
-        }
-        if (_selectedIndex >= exercises.size()) {
-            _selectedIndex = 0;
         }
         var focused = exercises[_selectedIndex] as Dictionary;
         var focusTitle = focused["name"] as String;
@@ -112,6 +127,7 @@ class OverviewView extends WatchUi.View {
         if (session == null) {
             return;
         }
+        syncSelection(session as Dictionary);
         var exercises = (session as Dictionary)["exercises"] as Array;
         if (_selectedIndex >= exercises.size()) {
             return;
@@ -133,11 +149,14 @@ class OverviewView extends WatchUi.View {
         if (session == null) {
             return;
         }
-        var count = (session as Dictionary)["exercises"].size();
+        var exercises = (session as Dictionary)["exercises"] as Array;
+        var count = exercises.size();
         if (count == 0) {
             return;
         }
+        syncSelection(session as Dictionary);
         _selectedIndex = (_selectedIndex + direction + count) % count;
+        _selectedId = (exercises[_selectedIndex] as Dictionary)["entryId"] as String;
         _message = null;
         WatchUi.requestUpdate();
     }
@@ -147,6 +166,7 @@ class OverviewView extends WatchUi.View {
         if (session == null) {
             return;
         }
+        syncSelection(session as Dictionary);
         var exercises = (session as Dictionary)["exercises"] as Array;
         if (_selectedIndex < exercises.size()) {
             Navigator.exercise((exercises[_selectedIndex] as Dictionary)["entryId"] as String);

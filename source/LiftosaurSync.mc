@@ -106,6 +106,9 @@ class LiftosaurSync {
     private var _mapReply as Object? = null;
     // Program name of the last preview, for the history check that follows it.
     private var _previewProgram as Object? = null;
+    // Preview matched the program day only (not the exercises, e.g. only phone-added exercises):
+    // confirm our open workout still exists via /workout/current before /workout/start.
+    private var _previewLiveOnly as Boolean = false;
     private var _deferPump as Boolean = false;
     const STAGE_NONE = 0;
     const STAGE_ROUTINE = 1;
@@ -1841,6 +1844,7 @@ class LiftosaurSync {
         }
         _notice = null;
         var state = job["state"] as String;
+        _previewLiveOnly = false;
         if (Model.sameString(state, Liftosaur.STATE_START) && job["phoneDone"] == true) {
             // Finished on the phone: the record is there, the program's day does not matter.
             _previewProgram = null;
@@ -2005,7 +2009,7 @@ class LiftosaurSync {
     // run its progression twice, so the history is asked first, unless the user said to add it.
     private function checkHistory(id as String, job as Dictionary) as Void {
         if (job["addAgain"] == true) {
-            startWorkout(id, job);
+            startOrCheckLive(id, job);
         } else if (!makeApiRequest("/history", Communications.HTTP_REQUEST_METHOD_GET,
             UploadLogic.historyQuery(job), false, Liftosaur.REQ_UPLOAD_HISTORY, id)) {
             _uploadRequested = false;
@@ -2027,15 +2031,31 @@ class LiftosaurSync {
         var text = ok && job["linked"] == true ?
             LiveLogic.recordText(responseBody(data), UploadLogic.startOf(job)) : null;
         if (text != null) {
+            _previewLiveOnly = false;
             _mapPurpose = Liftosaur.REQ_UPLOAD_HISTORY;
             _mapUploadId = id;
             _mapReply = text;
             scheduleAsyncWork();
         } else if (ok && UploadLogic.sameDayRecorded(job, _previewProgram, responseBody(data))) {
+            _previewLiveOnly = false;
             markUploadStuck(id, job, Liftosaur.ERR_SAME_DAY, true);
         } else {
-            startWorkout(id, job);
+            startOrCheckLive(id, job);
         }
+    }
+
+    // When the program preview did not map (only phone-added exercises), confirm our live workout
+    // is still open via /workout/current before /workout/start so a gone workout is never opened.
+    private function startOrCheckLive(id as String, job as Dictionary) as Void {
+        if (_previewLiveOnly) {
+            if (!makeApiRequest("/workout/current", Communications.HTTP_REQUEST_METHOD_GET,
+                null, false, Liftosaur.REQ_UPLOAD_CURRENT, id)) {
+                _uploadRequested = false;
+                WatchUi.requestUpdate();
+            }
+            return;
+        }
+        startWorkout(id, job);
     }
 
     // The watch's stored history is read in one callback, compared in the next.
@@ -2068,10 +2088,12 @@ class LiftosaurSync {
     }
 
     // Started on the phone while the watch had no connection: the same day is joined, anything
-    // else blocks the upload.
+    // else blocks the upload. With _previewLiveOnly, confirms our live workout is still open.
     private function joinAtUpload() as Void {
         var id = _mapUploadId as String;
         var reply = _mapReply;
+        var liveCheck = _previewLiveOnly;
+        _previewLiveOnly = false;
         _mapPurpose = null;
         _mapUploadId = null;
         _mapReply = null;
@@ -2080,6 +2102,18 @@ class LiftosaurSync {
             _uploadRequested = false;
             _host.setErrorCode(Err.UPLOAD_QUEUE_DAMAGED);
             WatchUi.requestUpdate();
+            return;
+        }
+        if (liveCheck) {
+            var workout = reply == null ? null : UploadLogic.responseWorkout(reply);
+            var openStart = workout == null ? null : Model.epochMillis((workout as Dictionary)["startTime"]);
+            if (openStart != null && openStart == UploadLogic.startOf(job as Dictionary)) {
+                startWorkout(id, job as Dictionary);
+            } else if (openStart != null) {
+                markUploadBlocked(id, job as Dictionary, Liftosaur.ERR_ALREADY_ACTIVE);
+            } else {
+                markUploadStuck(id, job as Dictionary, Liftosaur.ERR_PROGRAM_CHANGED, true);
+            }
             return;
         }
         var start = reply == null ? null : UploadLogic.joinableStart(job as Dictionary, reply);
@@ -2316,8 +2350,13 @@ class LiftosaurSync {
             // once it is gone, both together do not fit the 512 KB of an fr255.
             _mapPurpose = purpose;
             _mapUploadId = uploadId;
+            var validReply = Model.sameString(purpose, Liftosaur.REQ_UPLOAD_PREVIEW) ?
+                Model.validLiftosaurWorkout(data) : Model.validLiveWorkout(data);
             _mapReply = !Model.sameString(purpose, Liftosaur.REQ_UPLOAD_SETS) &&
-                Model.validLiftosaurWorkout(data) ? data : null;
+                validReply ? data : null;
+            if (_mapReply != null) {
+                Catalog.stripWorkout(_mapReply);
+            }
             scheduleAsyncWork();
             return;
         }
@@ -2334,8 +2373,14 @@ class LiftosaurSync {
         }
         // No answer about the open workout: as without the question.
         if (Model.sameString(purpose, Liftosaur.REQ_UPLOAD_CURRENT) && !ok &&
+            responseCode != 401 && responseCode != 403 &&
             LiftosaurLogic.transportError(responseCode) == Err.NONE) {
-            markUploadBlocked(uploadId as String, job as Dictionary, Liftosaur.ERR_ALREADY_ACTIVE);
+            if (_previewLiveOnly) {
+                _previewLiveOnly = false;
+                markUploadStuck(uploadId as String, job as Dictionary, Liftosaur.ERR_PROGRAM_CHANGED, true);
+            } else {
+                markUploadBlocked(uploadId as String, job as Dictionary, Liftosaur.ERR_ALREADY_ACTIVE);
+            }
             return;
         }
         if ((Model.sameString(purpose, Liftosaur.REQ_UPLOAD_START) ||
@@ -2446,11 +2491,21 @@ class LiftosaurSync {
         }
         var mapped = record != null ? result : (reply == null ? null :
             UploadLogic.mapChecked(job as Dictionary, reply, !preview));
+        var workout = reply == null ? null : UploadLogic.responseWorkout(reply);
+        var routine = (job as Dictionary)["routine"] as Dictionary;
+        // A live workout can end with only phone-added exercises absent from the program preview;
+        // the real mapping runs against the open workout's ids after /workout/start.
+        var livePreview = preview && mapped == null && (job as Dictionary)["live"] == true &&
+            workout != null && UploadLogic.sameProgramDay(workout as Dictionary,
+                routine["programId"], routine["name"], routine["week"], routine["dayInWeek"]);
         record = null;
-        _previewProgram = preview && mapped != null ?
-            (UploadLogic.responseWorkout(reply) as Dictionary)["programName"] : null;
+        _previewProgram = preview && (mapped != null || livePreview) && workout != null ?
+            (workout as Dictionary)["programName"] : null;
+        if (preview) {
+            _previewLiveOnly = livePreview;
+        }
         reply = null;
-        if (mapped == null) {
+        if (mapped == null && !livePreview) {
             // After a start that succeeded Liftosaur has this workout open: the queue stops.
             markUploadStuck(id, job as Dictionary, Liftosaur.ERR_PROGRAM_CHANGED, preview);
             return;

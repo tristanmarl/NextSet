@@ -45,6 +45,20 @@ const full = (kg: string, progress: string) =>
 const sixty = () => weeks([days([full("60kg", " / progress: lp(2.5kg)"), "Chin Up / 2x6 / 0kg / warmup: none"])]);
 const largest = () => weeks([days([1, 2, 3, 4, 5].map(() => full("40kg", "")))]);
 
+// 12 exercises, one set each (two for Squat so logging the first starts a rest): at the watch's
+// exercise limit while staying below the simulator's 16 KB reply limit. Only Squat progresses
+// (40kg is exact for all twelve).
+const twelveNames = [...ten, "Incline Bench Press", "Front Squat"];
+const twelve = () =>
+  weeks([
+    days([
+      twelveNames
+        .map((n, i) => `${n} / ${i === 0 ? "2x5" : "1x5"} / 40kg / warmup: none${i === 0 ? " / progress: lp(2.5kg)" : ""}`)
+        .join("\n"),
+      "Chin Up / 1x6 / 0kg / warmup: none",
+    ]),
+  ]);
+
 // Fractions, with equipment whose plates or steps do not all make them.
 const pounds = () =>
   weeks([
@@ -114,5 +128,5 @@ const sweep = () =>
   weeks(Array.from({ length: SWEEP_WEEKS }, () => days(Array(2).fill("Squat / 2x5 / 60kg / warmup: none"))));
 
 export const programs: Record<string, (unit: Unit) => string> = {
-  small, week8, renamed, quick, fiveDays, sixty, largest, pounds, kilos, timed, timedHolds, questions, noweight, superset, sweep,
+  small, week8, renamed, quick, fiveDays, sixty, largest, twelve, pounds, kilos, timed, timedHolds, questions, noweight, superset, sweep,
 };

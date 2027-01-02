@@ -335,7 +335,8 @@ class ExerciseView extends WatchUi.View {
         }
         // UP/DOWN always change the reps (the duration of a timed set); weight is in the editor.
         var field = timed ? "durationSec" : "reps";
-        var oldValue = draft[field] == null ? 0 : draft[field] as Number;
+        var oldValue = !timed && SessionLogic.needsReps(current, slot) ? 0 :
+            (draft[field] == null ? 0 : draft[field] as Number);
         var newValue = oldValue + direction;
         if (newValue < 1) {
             newValue = 1;
@@ -365,12 +366,16 @@ class ExerciseView extends WatchUi.View {
         if (slot < 0) {
             return false;
         }
-        if (SessionLogic.needsLoad(exercise as Dictionary, slot)) {
+        var needLoad = SessionLogic.needsLoad(exercise as Dictionary, slot);
+        var needReps = SessionLogic.needsReps(exercise as Dictionary, slot);
+        if (needLoad || needReps) {
             // Ask before logging; not the hold-UP path (changeLoad), which does nothing while a
             // rest shows another superset member's set and would leave START dead.
             _askedLoad = true;
-            getApp().markFocusHintSeen();
-            Navigator.askLoad(_entryId, slot);
+            if (needLoad) {
+                getApp().markFocusHintSeen();
+            }
+            Navigator.askSet(_entryId, slot, needLoad, needReps);
             return false;
         }
         var now = Time.now().value();

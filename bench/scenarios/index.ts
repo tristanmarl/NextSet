@@ -1,6 +1,7 @@
 import { dieUpload } from "./die";
 import { discard } from "./discard";
 import { endingScenarios } from "./endings";
+import { exerciseScenarios } from "./exercises";
 import { faultScenarios } from "./faults";
 import { full } from "./full";
 import { liveScenarios } from "./live";
@@ -20,6 +21,7 @@ export const scenarios: Scenario[] = [
   ...liveScenarios,
   ...endingScenarios,
   ...receiveScenarios,
+  ...exerciseScenarios,
   ...sweeps,
   largest,
 ];

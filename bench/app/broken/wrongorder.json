@@ -1,0 +1,12 @@
+{
+    "about": "Reordering exercises on the phone is ignored on the watch, so exercise order differs from Liftosaur. Check 8 must fail.",
+    "scenario": "sync-ex-all",
+    "check": "8",
+    "patches": [
+        {
+            "file": "LiveReceive.mc",
+            "old": "        var result = LiveMerge.reorder(_session as Dictionary, _merged as Dictionary,\n            _looks as Array);",
+            "new": "        var result = null;"
+        }
+    ]
+}

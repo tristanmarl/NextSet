@@ -233,4 +233,183 @@ module LiveUploadTests {
             Model.sameString((opened[0] as Dictionary)["setId"], id) &&
             (opened[0] as Dictionary)["completed"] == null, "a deleted set without a slot is opened") && ok;
     }
+
+    // ---- Step 3: added/removed exercises in live upload, fallback, >12 entries, preview ----
+
+    // Added exercise goes by id; LIVE_GONE sets are never sent even if the entry reappears, and
+    // name the exercise as missing.
+    (:test)
+    function testAddedAndRemovedLiveUpload(logger as Test.Logger) as Boolean {
+        var first = LiveMergeTests.day();
+        var state = LiveMergeTests.start(first);
+        // Log set 0 on Row (e1) and set 0 on Press (e2).
+        LiveMergeTests.log(state, 0, 0, LiveMergeTests.STARTED + 10);
+        LiveMergeTests.log(state, 1, 0, LiveMergeTests.STARTED + 20);
+        // Phone removes Press (e2 -> stays LIVE_GONE) and adds Leg Press (e3).
+        var leg = LiveMergeTests.entry("leg", "Leg Press",
+            [LiveMergeTests.set("l1", "80kg", 8), LiveMergeTests.set("l2", "80kg", 8)], []);
+        var next = LiveMergeTests.reply([LiveMergeTests.entriesOf(first)[0], leg]);
+        LiveMergeTests.apply(state, next);
+        // Log set 0 of added Leg Press on watch.
+        LiveMergeTests.log(state, 2, 0, LiveMergeTests.STARTED + 30);
+        var finished = SessionLogic.copyDictionary(state["session"] as Dictionary);
+        finished["status"] = "completed";
+        finished["endedAt"] = LiveMergeTests.NOW;
+        var upload = UploadLogic.makeJob(finished) as Dictionary;
+        var live = LiveLogic.markDeleted(finished, state["record"] as Dictionary);
+        // Open workout has Row and Leg Press (no Press).
+        var mapped = UploadLogic.mapLive(upload, next, live) as Dictionary;
+        var sent = rows(mapped);
+        Test.assert(LiveLogicTests.rowFor(sent, "a1") != null);
+        Test.assert(LiveLogicTests.rowFor(sent, "l1") != null);
+        Test.assert(LiveLogicTests.rowFor(sent, "b1") == null);
+        Test.assertEqual("Press", (mapped["missed"] as Array)[0]);
+        // Even if Press's entryId still appears in a reply, LIVE_GONE row b1 is never sent.
+        var withPress = LiveMergeTests.reply([LiveMergeTests.entriesOf(first)[0],
+            LiveMergeTests.entriesOf(first)[1], leg]);
+        var mappedGone = UploadLogic.mapLive(upload, withPress, live) as Dictionary;
+        Test.assert(LiveLogicTests.rowFor(rows(mappedGone), "b1") == null);
+        Test.assertEqual("Press", (mappedGone["missed"] as Array)[0]);
+        return true;
+    }
+
+    // Fallback when the live workout is gone in Liftosaur: program exercises upload, an exercise
+    // added on the phone that the program lacks is named as missing.
+    (:test)
+    function testFallbackUploadNamesAddedExerciseAsMissed(logger as Test.Logger) as Boolean {
+        var first = LiveMergeTests.day();
+        var state = LiveMergeTests.start(first);
+        var leg = LiveMergeTests.entry("leg", "Leg Press",
+            [LiveMergeTests.set("l1", "80kg", 8)], []);
+        var next = LiveMergeTests.reply([LiveMergeTests.entriesOf(first)[0],
+            LiveMergeTests.entriesOf(first)[1], leg]);
+        LiveMergeTests.apply(state, next);
+        LiveMergeTests.log(state, 0, 0, LiveMergeTests.STARTED + 10);
+        LiveMergeTests.log(state, 2, 0, LiveMergeTests.STARTED + 20);
+        var finished = SessionLogic.copyDictionary(state["session"] as Dictionary);
+        finished["status"] = "completed";
+        finished["endedAt"] = LiveMergeTests.NOW;
+        var upload = UploadLogic.makeJob(finished) as Dictionary;
+        // Workout deleted on phone and restarted fresh: brand-new set ids, only program entries.
+        var fresh = LiveMergeTests.reply([
+            LiveMergeTests.entry("row", "Row", [LiveMergeTests.set("z1", "60kg", 10),
+                LiveMergeTests.set("z2", "60kg", 10), LiveMergeTests.set("z3", "60kg", 10)], []),
+            LiveMergeTests.entry("press", "Press", [LiveMergeTests.set("z4", "40kg", 8),
+                LiveMergeTests.set("z5", "40kg", 8)], [])]);
+        var mapped = UploadLogic.mapLive(upload, fresh, state["record"] as Dictionary) as Dictionary;
+        Test.assert(LiveLogicTests.rowFor(rows(mapped), "z1") != null);
+        Test.assertEqual(1, (mapped["missed"] as Array).size());
+        Test.assertEqual("Leg Press", (mapped["missed"] as Array)[0]);
+        return true;
+    }
+
+    // Open workout in Liftosaur with 13 exercises: validLiveWorkout accepts it while
+    // validLiftosaurWorkout rejects it, and mapLive uploads the watch's 12.
+    (:test)
+    function testValidLiveWorkoutAllowsOverTwelveEntries(logger as Test.Logger) as Boolean {
+        var entries = [];
+        for (var e = 0; e < Model.MAX_ENTRIES; e++) {
+            entries.add(LiveMergeTests.entry("n" + e.toString(), "Lift " + e.toString(),
+                [LiveMergeTests.set("s" + e.toString(), "50kg", 8)], []));
+        }
+        var state = LiveMergeTests.start(LiveMergeTests.reply(entries));
+        LiveMergeTests.log(state, 0, 0, LiveMergeTests.STARTED + 10);
+        var thirteen = Fuzz.copy(LiveMergeTests.reply(entries)) as Dictionary;
+        LiveMergeTests.entriesOf(thirteen).add(LiveMergeTests.entry("extra", "Extra",
+            [LiveMergeTests.set("s12", "20kg", 10)], []));
+        Test.assert(!Model.validLiftosaurWorkout(thirteen));
+        Test.assert(Model.validLiveWorkout(thirteen));
+        var finished = SessionLogic.copyDictionary(state["session"] as Dictionary);
+        finished["status"] = "completed";
+        finished["endedAt"] = LiveMergeTests.NOW;
+        var mapped = UploadLogic.mapLive(UploadLogic.makeJob(finished) as Dictionary, thirteen,
+            state["record"] as Dictionary) as Dictionary;
+        Test.assertEqual(1, rows(mapped).size());
+        Test.assertEqual("s0", (rows(mapped)[0] as Dictionary)["setId"]);
+        return true;
+    }
+
+    // A live workout ending with only a phone-added exercise passes REQ_UPLOAD_PREVIEW against
+    // the program day, runs the same-day history check, confirms our open workout via
+    // REQ_UPLOAD_CURRENT, and then uploads via REQ_UPLOAD_START.
+    (:test)
+    function testLivePreviewPassesWithOnlyAddedExercise(logger as Test.Logger) as Boolean {
+        var day = LiveReceiveTests.opened(2);
+        var leg = LiveMergeTests.entry("leg", "Leg Press",
+            [LiveMergeTests.set("leg-0", "80kg", 8)], []);
+        var onlyLeg = day.workout(0, 0);
+        var w = (onlyLeg["data"] as Dictionary)["workout"] as Dictionary;
+        w["entries"] = [leg];
+        LiveReceiveTests.look(day);
+        LiveReceiveTests.answer(day, 200, onlyLeg);
+        var id = ((day.controller.session() as Dictionary)["exercises"] as Array)[0]["entryId"] as String;
+        day.controller.completeDraft(id, 0, day.now);
+        day.finish("completed");
+        day.sync().continueAsyncWork();
+        Test.assert(day.asks(Liftosaur.REQ_UPLOAD_PREVIEW));
+        // Preview returns the program's original day (Row), which does not have Leg Press.
+        QueueTests.reply(day.controller, 200, day.workout(0, 0));
+        Test.assert(day.asks(Liftosaur.REQ_UPLOAD_HISTORY));
+        QueueTests.reply(day.controller, 200, SameDayTests.history([]));
+        Test.assert(day.asks(Liftosaur.REQ_UPLOAD_CURRENT));
+        QueueTests.reply(day.controller, 200, onlyLeg);
+        Test.assert(day.asks(Liftosaur.REQ_UPLOAD_START));
+        QueueTests.reply(day.controller, 200, onlyLeg);
+        Test.assert(day.asks(Liftosaur.REQ_UPLOAD_SETS));
+        return true;
+    }
+
+    // When a livePreview workout is already gone in Liftosaur (deleted on phone while offline),
+    // REQ_UPLOAD_CURRENT returns 404 and the upload stops with ERR_PROGRAM_CHANGED without ever
+    // calling /workout/start (leaving nothing open in Liftosaur).
+    (:test)
+    function testLivePreviewDoesNotStartGoneWorkout(logger as Test.Logger) as Boolean {
+        var day = LiveReceiveTests.opened(2);
+        var leg = LiveMergeTests.entry("leg", "Leg Press",
+            [LiveMergeTests.set("leg-0", "80kg", 8)], []);
+        var onlyLeg = day.workout(0, 0);
+        var w = (onlyLeg["data"] as Dictionary)["workout"] as Dictionary;
+        w["entries"] = [leg];
+        LiveReceiveTests.look(day);
+        LiveReceiveTests.answer(day, 200, onlyLeg);
+        var id = ((day.controller.session() as Dictionary)["exercises"] as Array)[0]["entryId"] as String;
+        day.controller.completeDraft(id, 0, day.now);
+        day.finish("completed");
+        day.sync().continueAsyncWork();
+        Test.assert(day.asks(Liftosaur.REQ_UPLOAD_PREVIEW));
+        QueueTests.reply(day.controller, 200, day.workout(0, 0));
+        Test.assert(day.asks(Liftosaur.REQ_UPLOAD_HISTORY));
+        QueueTests.reply(day.controller, 200, SameDayTests.history([]));
+        Test.assert(day.asks(Liftosaur.REQ_UPLOAD_CURRENT));
+        QueueTests.reply(day.controller, 404, {"error" => {"code" => Liftosaur.ERR_NO_ACTIVE_WORKOUT}});
+        Test.assert(day.asks(null));
+        Test.assertEqual(Err.WORKOUT_UPLOAD_MAPPING, day.controller.errorCode());
+        return true;
+    }
+
+    // Same-day check still blocks a livePreview workout before /workout/current or /workout/start.
+    (:test)
+    function testLivePreviewStillChecksSameDay(logger as Test.Logger) as Boolean {
+        var day = LiveReceiveTests.opened(2);
+        var leg = LiveMergeTests.entry("leg", "Leg Press",
+            [LiveMergeTests.set("leg-0", "80kg", 8)], []);
+        var onlyLeg = day.workout(0, 0);
+        var w = (onlyLeg["data"] as Dictionary)["workout"] as Dictionary;
+        w["entries"] = [leg];
+        LiveReceiveTests.look(day);
+        LiveReceiveTests.answer(day, 200, onlyLeg);
+        var id = ((day.controller.session() as Dictionary)["exercises"] as Array)[0]["entryId"] as String;
+        day.controller.completeDraft(id, 0, day.now);
+        day.finish("completed");
+        day.sync().continueAsyncWork();
+        Test.assert(day.asks(Liftosaur.REQ_UPLOAD_PREVIEW));
+        QueueTests.reply(day.controller, 200, day.workout(0, 0));
+        Test.assert(day.asks(Liftosaur.REQ_UPLOAD_HISTORY));
+        var otherStart = (day.now.toLong() - 60) * 1000;
+        QueueTests.reply(day.controller, 200, SameDayTests.history([
+            SameDayTests.record(otherStart, "Test Program", 1, 2)]));
+        Test.assert(day.asks(null));
+        Test.assertEqual(Err.WORKOUT_UPLOAD_SAME_DAY, day.controller.errorCode());
+        return true;
+    }
 }

@@ -27,6 +27,11 @@ class LiveReceive {
     private var _notShown as Boolean = false;
     // The record to keep from now on, until LiveLink takes it.
     private var _record as Dictionary? = null;
+    // Last-performance cache read in CACHE for unknown exercises; freed right after ADD.
+    private var _cache as Dictionary? = null;
+    private var _cacheRead as Boolean = false;
+    // Remove left one exercise while an add was waiting: run remove again after adds.
+    private var _recheckRemove as Boolean = false;
 
     const AGAIN_MS = 150;
 
@@ -34,9 +39,13 @@ class LiveReceive {
     const REDUCE = 1;
     const PART = 2;
     const MERGE = 3;
-    const COMMIT = 4;
-    const RECORD = 5;
-    const LAPS = 6;
+    const REMOVE = 4;
+    const CACHE = 5;
+    const ADD = 6;
+    const ORDER = 7;
+    const COMMIT = 8;
+    const RECORD = 9;
+    const LAPS = 10;
 
     public function initialize(sync as LiftosaurSync, store as Store, host as SessionController) {
         _sync = sync;
@@ -89,6 +98,14 @@ class LiveReceive {
             reducePart();
         } else if (_stage == MERGE) {
             merge(record);
+        } else if (_stage == REMOVE) {
+            removeStep(record);
+        } else if (_stage == CACHE) {
+            cacheStep();
+        } else if (_stage == ADD) {
+            addStep();
+        } else if (_stage == ORDER) {
+            orderStep();
         } else if (_stage == COMMIT) {
             result = commit();
         } else {
@@ -103,12 +120,19 @@ class LiveReceive {
         // Another workout than the watch's has nothing to say about it.
         if (workout != null &&
             Model.epochMillis((workout as Dictionary)["startTime"]) == record["startTime"]) {
-            _looks = LiveMerge.reduce(_reply, record);
+            _looks = LiveMerge.reduce(_reply, record, _host.session());
         }
-        if (_looks == null || (_looks as Array).size() == 0) {
+        if (_looks == null) {
             return done(true);
         }
         _next = 0;
+        if ((_looks as Array).size() == 0) {
+            // Empty reply still runs REMOVE to keep the last exercise and tell "not shown".
+            _reply = null;
+            _base = null;
+            _stage = REMOVE;
+            return AGAIN_MS;
+        }
         _stage = PART;
         return AGAIN_MS;
     }
@@ -124,44 +148,175 @@ class LiveReceive {
         }
     }
 
+    private function resetMerge(session as Dictionary, record as Dictionary) as Void {
+        _base = session;
+        _session = session;
+        _merged = record;
+        _laps = [];
+        _changed = [];
+        _notShown = false;
+        _recheckRemove = false;
+        _next = 0;
+    }
+
+    // Session changed since the merge began (drafts included): start again from the looks.
+    private function restarted() as Boolean {
+        if (_host.session() == _base) {
+            return false;
+        }
+        _base = null;
+        _recheckRemove = false;
+        _next = 0;
+        _stage = (_looks as Array).size() == 0 ? REMOVE : MERGE;
+        return true;
+    }
+
+    private function applyResult(result as Dictionary?) as Void {
+        if (result == null) {
+            return;
+        }
+        _session = result["session"] as Dictionary;
+        _merged = result["record"] as Dictionary;
+        _laps.addAll(result["laps"] as Array);
+        var names = result["changed"] as Array;
+        for (var i = 0; i < names.size(); i++) {
+            if (_changed.indexOf(names[i]) < 0) {
+                _changed.add(names[i]);
+            }
+        }
+        _notShown = _notShown || result["notShown"] == true;
+    }
+
     private function merge(record as Dictionary) as Void {
         var looks = _looks as Array;
         var session = _host.session() as Dictionary;
-        // Changed since the merge began, drafts included: again from the looks.
         if (session != _base) {
-            _base = session;
-            _session = session;
-            _merged = record;
-            _laps = [];
-            _changed = [];
-            _notShown = false;
-            _next = 0;
+            resetMerge(session, record);
+        }
+        while (_next < looks.size() && (looks[_next] as Array)[0] == null) {
+            _next++;
+        }
+        if (_next >= looks.size()) {
+            _stage = REMOVE;
+            return;
         }
         var result = LiveMerge.merge(_session as Dictionary, _merged as Dictionary,
             looks.slice(_next, _next + LiveMerge.PART), _seen, Time.now().value(), _host.liveConfig());
-        if (result != null) {
-            _session = result["session"] as Dictionary;
-            _merged = result["record"] as Dictionary;
-            _laps.addAll(result["laps"] as Array);
-            _changed.addAll(result["changed"] as Array);
-            _notShown = _notShown || result["notShown"] == true;
-        }
+        applyResult(result);
         _next += LiveMerge.PART;
+        while (_next < looks.size() && (looks[_next] as Array)[0] == null) {
+            _next++;
+        }
         if (_next >= looks.size()) {
-            _stage = COMMIT;
+            _stage = REMOVE;
         }
     }
 
+    private function removeStep(record as Dictionary) as Void {
+        var looks = _looks as Array;
+        if (_base == null) {
+            resetMerge(_host.session() as Dictionary, record);
+        } else if (restarted()) {
+            return;
+        }
+        var result = LiveMerge.remove(_session as Dictionary, _merged as Dictionary, looks, _seen,
+            Time.now().value());
+        applyResult(result);
+        if (_recheckRemove) {
+            _recheckRemove = false;
+            _stage = ORDER;
+            return;
+        }
+        var hasUnknown = false;
+        var needsCache = false;
+        for (var i = 0; i < looks.size(); i++) {
+            var look = looks[i] as Array;
+            if (isUnknownAdd(look)) {
+                hasUnknown = true;
+                if (look[1] instanceof Dictionary) {
+                    needsCache = true;
+                }
+            }
+        }
+        if (!hasUnknown) {
+            _stage = ORDER;
+            return;
+        }
+        // Only one exercise left while an add is waiting: re-run remove once the add is in.
+        if (((_session as Dictionary)["exercises"] as Array).size() == 1 && needsCache) {
+            _recheckRemove = true;
+        }
+        _next = 0;
+        _stage = needsCache && !_cacheRead ? CACHE : ADD;
+    }
+
+    private function cacheStep() as Void {
+        if (restarted()) {
+            return;
+        }
+        _cache = _store.loadPair("last");
+        _cacheRead = true;
+        _next = 0;
+        _stage = ADD;
+    }
+
+    private function addStep() as Void {
+        if (restarted()) {
+            return;
+        }
+        var looks = _looks as Array;
+        while (_next < looks.size() && !isUnknownAdd(looks[_next] as Array)) {
+            _next++;
+        }
+        if (_next >= looks.size()) {
+            finishAdd();
+            return;
+        }
+        var result = LiveMerge.add(_session as Dictionary, _merged as Dictionary,
+            looks[_next] as Array, _seen, Time.now().value(), _cache, _host.liveConfig());
+        applyResult(result);
+        _next++;
+        while (_next < looks.size() && !isUnknownAdd(looks[_next] as Array)) {
+            _next++;
+        }
+        if (_next >= looks.size()) {
+            finishAdd();
+        }
+    }
+
+    private function isUnknownAdd(look as Array) as Boolean {
+        return look[0] == null && look[2] != null && look[1] != false;
+    }
+
+    private function finishAdd() as Void {
+        _cache = null;
+        _cacheRead = false;
+        _stage = _recheckRemove ? REMOVE : ORDER;
+    }
+
+    private function orderStep() as Void {
+        if (restarted()) {
+            return;
+        }
+        var result = LiveMerge.reorder(_session as Dictionary, _merged as Dictionary,
+            _looks as Array);
+        applyResult(result);
+        _stage = COMMIT;
+    }
+
     private function commit() as Number {
-        if (_host.session() != _base) {
-            _base = null;
-            _stage = MERGE;
+        if (restarted()) {
             return AGAIN_MS;
         }
+        var listChanged = _session != _base &&
+            !LiveMerge.sameOrder(_base as Dictionary, _session as Dictionary);
         if (_session != _base && !_host.commitMerged(_session as Dictionary)) {
             forget();
             clear();
             return -2;
+        }
+        if (listChanged && _changed.indexOf("") < 0) {
+            _changed.add("");
         }
         if (_changed.size() > 0) {
             _sync.notePhone("Changed on phone", _changed);
@@ -231,6 +386,9 @@ class LiveReceive {
         _session = null;
         _merged = null;
         _before = null;
+        _cache = null;
+        _cacheRead = false;
+        _recheckRemove = false;
         return -1;
     }
 

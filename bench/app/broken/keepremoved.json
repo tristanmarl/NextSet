@@ -1,0 +1,22 @@
+{
+    "about": "An exercise removed on the phone with nothing logged on the watch stays in the watch's history. Check 3 must fail.",
+    "scenario": "sync-ex-remove",
+    "check": "3",
+    "patches": [
+        {
+            "file": "LiveMerge.mc",
+            "old": "    const REDUCE_PART = 3;",
+            "new": "    var benchRemoved as Array = [];\n    const REDUCE_PART = 3;"
+        },
+        {
+            "file": "LiveMerge.mc",
+            "old": "                voidAllLogged(exercise, id, laps, seen);",
+            "new": "                if (benchRemoved.size() == 0) { benchRemoved.add(exercise); }\n                voidAllLogged(exercise, id, laps, seen);"
+        },
+        {
+            "file": "SessionLogic.mc",
+            "old": "        var exercises = ended[\"exercises\"] as Array;\n        var archivedExercises = [];",
+            "new": "        var exercises = (ended[\"exercises\"] as Array).slice(0, null);\n        exercises.addAll(LiveMerge.benchRemoved);\n        var archivedExercises = [];"
+        }
+    ]
+}

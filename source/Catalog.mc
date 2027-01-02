@@ -62,6 +62,25 @@ module Catalog {
         set.remove("originalWeight");
     }
 
+    // Drops fields nothing in upload mapping reads from every entry of a workout reply so the
+    // reply and the stored upload job fit together in an fr255's 512 KB.
+    function stripWorkout(reply as Object?) as Void {
+        var workout = workoutFromReply(reply);
+        var entries = workout == null ? null : workout["entries"];
+        for (var e = 0; entries instanceof Array && e < (entries as Array).size(); e++) {
+            var source = (entries as Array)[e] as Dictionary;
+            source.remove("imageUrl");
+            source.remove("description");
+            var lists = [source["sets"], source["warmupSets"]];
+            for (var l = 0; l < 2; l++) {
+                var list = lists[l];
+                for (var s = 0; list instanceof Array && s < (list as Array).size(); s++) {
+                    dropUnused((list as Array)[s] as Dictionary);
+                }
+            }
+        }
+    }
+
     // Takes the fields nothing reads out of a reply entry and returns its working sets.
     function stripEntry(source as Dictionary) as Array {
         source.remove("imageUrl");
@@ -100,6 +119,7 @@ module Catalog {
         var unit = null;
         var bodyweight = true;
         var noWeight = true;
+        var noReps = true;
         var isUnilateral = false;
         for (var s = 0; s < sets.size(); s++) {
             var sourceSet = sets[s] as Dictionary;
@@ -117,11 +137,17 @@ module Catalog {
             if (sourceSet["weight"] != null) {
                 noWeight = false;
             }
+            var setReps = sourceSet["reps"] instanceof Number ?
+                sourceSet["reps"] : sourceSet["minReps"];
+            if (setReps != null) {
+                noReps = false;
+            }
         }
         // Equipment but no weight anywhere in the plan (`Triceps Dip, Leverage Machine /
         // 2x12`): a weight exercise whose load the lifter enters (askLoad), not bodyweight.
         // An explicit "0kg" is a weight the program gave and stays bodyweight.
         var askLoad = !timed && noWeight && usesEquipment(source["equipment"]);
+        var askReps = !timed && noReps;
         if (askLoad) {
             unit = askLoadUnit(source, sourceEntries);
         }
@@ -208,6 +234,9 @@ module Catalog {
         };
         if (askLoad) {
             item["askLoad"] = true;
+        }
+        if (askReps) {
+            item["askReps"] = true;
         }
         return item;
     }
@@ -443,7 +472,7 @@ module Catalog {
     function slotFor(target as Dictionary, timed as Boolean) as Dictionary {
         var slot = {"draft" => {
                 "load100" => target["load100"],
-                "reps" => timed ? null : target["reps"],
+                "reps" => timed ? null : (target["reps"] instanceof Number ? target["reps"] : 1),
                 "durationSec" => target["durationSec"],
                 "durationEdited" => false,
                 "targetAlertConsumed" => false
@@ -466,6 +495,9 @@ module Catalog {
         for (var t = 0; t < targets.size(); t++) {
             var target = targets[t] as Dictionary;
             var value = timed ? target["durationSec"] : target["reps"];
+            if (value == null) {
+                continue;
+            }
             if (timed) {
                 minDuration = minDuration == null || value < minDuration ? value : minDuration;
                 maxDuration = maxDuration == null || value > maxDuration ? value : maxDuration;
@@ -574,6 +606,23 @@ module Catalog {
                     draft["load100"] = LastPerformance.setFor(prior as Array, s)[1];
                 } else if (!Model.inRange(draft["load100"], 0, Model.MAX_LOAD100, false)) {
                     draft["load100"] = 0;
+                }
+            }
+        }
+        // Reps not entered in the plan (askReps): the drafts take the last logged reps;
+        // without any, the set screen asks before the first set.
+        if (entry["askReps"] == true) {
+            if (prior == null) {
+                snapshot["askReps"] = true;
+            }
+            for (var s = 0; s < count; s++) {
+                var draft = (slots[s] as Dictionary)["draft"] as Dictionary;
+                if (timed) {
+                    draft["reps"] = null;
+                } else if (prior != null) {
+                    draft["reps"] = LastPerformance.setFor(prior as Array, s)[2];
+                } else if (!Model.inRange(draft["reps"], 1, Model.MAX_REPS, false)) {
+                    draft["reps"] = 1;
                 }
             }
         }

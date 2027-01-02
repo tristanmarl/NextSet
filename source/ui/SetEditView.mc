@@ -56,8 +56,9 @@ class SetEditView extends WatchUi.View {
     private var _error as String? = null;
     private var _ready as Boolean = false;
     private var _rapid as RapidPress;
-    // The weight was never entered (askLoad), so saving must write it even when unchanged.
-    private var _unentered as Boolean = false;
+    // Weight or reps never entered (askLoad / askReps), so saving writes them even when unchanged.
+    private var _unenteredLoad as Boolean = false;
+    private var _unenteredReps as Boolean = false;
     // Set when START on the set screen opened the editor: a START right after it is ignored.
     private var _guardedAt as Number? = null;
 
@@ -75,6 +76,24 @@ class SetEditView extends WatchUi.View {
 
     public function guardStart() as Void {
         _guardedAt = System.getTimer();
+    }
+
+    // Single-field editor for askReps on any non-timed exercise (weight exercises default to load).
+    public function editReps() as Void {
+        var context = editorContext();
+        if (!_single || context == null) {
+            return;
+        }
+        var data = context as Dictionary;
+        var values = (_correcting ? data["completed"] : data["draft"]) as Dictionary;
+        var reps = values["reps"];
+        var current = reps instanceof Number ? reps as Number : 1;
+        _fields = ["reps"] as Array<String>;
+        _rows = _fields;
+        _values = [current] as Array<Number>;
+        _opened = [current] as Array<Number>;
+        _selected = EditorLogic.initialSelection();
+        _ready = true;
     }
 
     public function mode() as Number {
@@ -276,7 +295,8 @@ class SetEditView extends WatchUi.View {
 
     private function changed() as Boolean {
         for (var i = 0; i < _values.size(); i++) {
-            if (EditorLogic.writesField(_fields[i], _values[i], _opened[i], _unentered)) {
+            if (EditorLogic.writesValue(_fields[i], _values[i], _opened[i],
+                    _unenteredLoad, _unenteredReps)) {
                 return true;
             }
         }
@@ -303,7 +323,8 @@ class SetEditView extends WatchUi.View {
         } else if (context != null) {
             saved = true;
             for (var i = 0; i < _fields.size(); i++) {
-                if (EditorLogic.writesField(_fields[i], _values[i], _opened[i], _unentered)) {
+                if (EditorLogic.writesValue(_fields[i], _values[i], _opened[i],
+                        _unenteredLoad, _unenteredReps)) {
                     saved = saved && controller.updateDraft(_entryId, _slot, _fields[i], _values[i]);
                 }
             }
@@ -351,7 +372,8 @@ class SetEditView extends WatchUi.View {
             var value = values[_fields[i]];
             current.add(value instanceof Number ? value as Number : (Model.sameString(_fields[i], "load100") ? 0 : 1));
         }
-        _unentered = !_correcting && SessionLogic.needsLoad(exercise, _slot);
+        _unenteredLoad = !_correcting && SessionLogic.needsLoad(exercise, _slot);
+        _unenteredReps = !_correcting && SessionLogic.needsReps(exercise, _slot);
         _values = current as Array<Number>;
         _opened = [];
         for (var i = 0; i < _values.size(); i++) {

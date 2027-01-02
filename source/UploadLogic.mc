@@ -801,7 +801,12 @@ module UploadLogic {
             // As LiveLogic.slotKey, without the calls.
             var key = prefix + slot;
             var record = known[key];
-            var added = record == null && !warmup && slot >= planned;
+            if (record != null && Model.sameString((record as Array)[1], Liftosaur.LIVE_GONE)) {
+                // Removed on the phone: never sent again, named as missing.
+                lost = true;
+                continue;
+            }
+            var added = record == null && !warmup && planned > 0 && slot >= planned;
             if (record == null && !added) {
                 // A warmup beyond the plan's is never sent.
                 lost = lost || !warmup;
@@ -812,7 +817,8 @@ module UploadLogic {
             var there = theirs != null;
             // A set added on the watch whose append may not have arrived is appended again.
             if (record != null && !there && !(!warmup &&
-                    (Model.sameString((record as Array)[1], Liftosaur.LIVE_NEW) || (slot >= planned &&
+                    (Model.sameString((record as Array)[1], Liftosaur.LIVE_NEW) ||
+                    (planned > 0 && slot >= planned &&
                     Model.sameString((record as Array)[1], Liftosaur.LIVE_UNKNOWN))))) {
                 // Removed on the phone: one unknown id rejects the whole batch.
                 lost = true;

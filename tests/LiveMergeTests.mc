@@ -62,24 +62,86 @@ module LiveMergeTests {
             null, {"routines" => [routine]}) as Dictionary;
         var record = LiveLogic.open(session, first, Liftosaur.LIVE_OPEN) as Dictionary;
         var seen = {};
-        var merged = merge(session, record, first, seen);
+        var merged = mergeWithCache(session, record, first, seen, null);
         return {"session" => merged["session"], "record" => merged["record"], "seen" => seen};
     }
 
     function merge(session as Dictionary, record as Dictionary, response as Dictionary,
                    seen as Dictionary) as Dictionary? {
+        return mergeWithCache(session, record, response, seen, null);
+    }
+
+    function reduceAll(response as Dictionary, record as Dictionary,
+                       session as Dictionary?) as Array? {
         var copy = Fuzz.copy(response) as Dictionary;
-        var looks = LiveMerge.reduce(copy, record) as Array;
-        for (var i = 0; i < looks.size(); i += LiveMerge.REDUCE_PART) {
-            LiveMerge.reducePart(copy, looks, i, LiveMerge.REDUCE_PART);
+        var looks = LiveMerge.reduce(copy, record, session);
+        if (looks == null) {
+            return null;
         }
-        return LiveMerge.merge(session, record, looks, seen, NOW, null);
+        var items = looks as Array;
+        for (var i = 0; i < items.size(); i += LiveMerge.REDUCE_PART) {
+            LiveMerge.reducePart(copy, items, i, LiveMerge.REDUCE_PART);
+        }
+        return items;
+    }
+
+    function collectStep(out as Dictionary, step as Dictionary?) as Boolean {
+        if (step == null) {
+            return false;
+        }
+        var moved = step["session"] != out["session"];
+        out["session"] = step["session"];
+        out["record"] = step["record"];
+        var laps = out["laps"] as Array;
+        laps.addAll(step["laps"] as Array);
+        var changed = out["changed"] as Array;
+        changed.addAll(step["changed"] as Array);
+        if (step["notShown"] == true) {
+            out["notShown"] = true;
+        }
+        return moved;
+    }
+
+    // Runs the full step 3 pipeline (reduce -> merge -> remove -> add -> recheck remove -> order).
+    function mergeWithCache(session as Dictionary, record as Dictionary, response as Dictionary,
+                            seen as Dictionary, cache as Dictionary?) as Dictionary? {
+        var items = reduceAll(response, record, session);
+        if (items == null) {
+            return null;
+        }
+        var out = {"session" => session, "record" => record, "laps" => [], "changed" => [],
+            "notShown" => false};
+        collectStep(out, LiveMerge.merge(out["session"] as Dictionary, out["record"] as Dictionary,
+            items as Array, seen, NOW, null));
+        collectStep(out, LiveMerge.remove(out["session"] as Dictionary, out["record"] as Dictionary,
+            items as Array, seen, NOW));
+        var recheck = ((out["session"] as Dictionary)["exercises"] as Array).size() == 1;
+        var addedAny = false;
+        for (var i = 0; i < (items as Array).size(); i++) {
+            var look = (items as Array)[i] as Array;
+            if (look[0] == null && look[2] != null && look[1] != false) {
+                if (collectStep(out, LiveMerge.add(out["session"] as Dictionary,
+                        out["record"] as Dictionary, look, seen, NOW, cache, null))) {
+                    addedAny = true;
+                }
+            }
+        }
+        if (recheck && addedAny) {
+            collectStep(out, LiveMerge.remove(out["session"] as Dictionary,
+                out["record"] as Dictionary, items as Array, seen, NOW));
+        }
+        collectStep(out, LiveMerge.reorder(out["session"] as Dictionary,
+            out["record"] as Dictionary, items as Array));
+        if (out["session"] == session && out["record"] == record && out["notShown"] != true) {
+            return null;
+        }
+        return out;
     }
 
     // Merges and keeps the result in state; null when nothing changed.
     function apply(state as Dictionary, response as Dictionary) as Dictionary? {
-        var result = merge(state["session"] as Dictionary, state["record"] as Dictionary,
-            response, state["seen"] as Dictionary);
+        var result = mergeWithCache(state["session"] as Dictionary, state["record"] as Dictionary,
+            response, state["seen"] as Dictionary, null);
         if (result != null) {
             state["session"] = result["session"];
             state["record"] = result["record"];
@@ -808,12 +870,712 @@ module LiveMergeTests {
         Test.assertEqual(true, result["notShown"]);
         Test.assert(done(state, 0, 0) == null);
         Test.assert(valid(state));
-        Test.assert(LiveMerge.reduce({"data" => 5}, state["record"] as Dictionary) == null);
-        Test.assert(LiveMerge.reduce(null, state["record"] as Dictionary) == null);
-        // An exercise the record does not know is taken out, even when it is unusable.
+        Test.assert(LiveMerge.reduce({"data" => 5}, state["record"] as Dictionary, null) == null);
+        Test.assert(LiveMerge.reduce(null, state["record"] as Dictionary, null) == null);
+        // An unusable unknown exercise is left out with notShown, leaving the session untouched.
         var added = day();
         entriesOf(added).add({"entryId" => "new", "name" => "Curl", "sets" => [{"reps" => null}]});
-        Test.assert(apply(state, added) == null);
+        var skipped = apply(state, added) as Dictionary;
+        Test.assertEqual(true, skipped["notShown"]);
+        Test.assertEqual(2, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        return true;
+    }
+
+    // ---- Step 3: added, removed, reordered, supersets, limits, pointers, rekey ----
+
+    function curlEntry(id as String, weight as String?, reps as Number?) as Dictionary {
+        var s1 = set(id + "1", weight, 1);
+        s1["reps"] = reps;
+        var s2 = set(id + "2", weight, 1);
+        s2["reps"] = reps;
+        var item = entry(id, "Bicep Curl", [s1, s2], [warmupSet(id + "w", "10kg", 5)]);
+        item["equipment"] = "dumbbell";
+        return item;
+    }
+
+    // Added exercise: new entryId, lastEntry, cache prefill, ticked sets with laps, inserted in order.
+    (:test)
+    function testAddedExercise(logger as Test.Logger) as Boolean {
+        var state = start(day());
+        var curl = curlEntry("curl", null, null);
+        // First working set already ticked on the phone.
+        var curlSet = (curl["sets"] as Array)[0] as Dictionary;
+        curlSet["completed"] = {"reps" => 12, "weight" => "15kg", "rpe" => null};
+        var next = day();
+        var list = entriesOf(next);
+        // Insert Curl between Row and Press.
+        var workout = (next["data"] as Dictionary)["workout"] as Dictionary;
+        workout["entries"] = [list[0], curl, list[1]];
+        var id = Catalog.liftExerciseId("Bicep Curl-Bicep Curl", "dumbbell");
+        var cache = {id => {"exerciseId" => id, "loadType" => "weight", "unit" => "kg",
+            "sets" => [[0, 1500, 12, null], [1, 1750, 10, null]]}};
+        var result = mergeWithCache(state["session"] as Dictionary, state["record"] as Dictionary,
+            next, state["seen"] as Dictionary, cache) as Dictionary;
+        state["session"] = result["session"];
+        state["record"] = result["record"];
+        Test.assert(valid(state));
+        Test.assertEqual(3, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("e3", exercise(state, 1)["entryId"]);
+        Test.assertEqual("Bicep Curl", exercise(state, 1)["name"]);
+        Test.assertEqual(3, (state["session"] as Dictionary)["lastEntry"]);
+        Test.assertEqual(true, (done(state, 1, 0) as Dictionary)["phone"]);
+        Test.assertEqual(1500, (done(state, 1, 0) as Dictionary)["load100"]);
+        Test.assertEqual(12, (done(state, 1, 0) as Dictionary)["reps"]);
+        // Open set 1 took its weight and reps from the watch's own cache.
+        Test.assertEqual(1750, draft(state, 1, 1)["load100"]);
+        Test.assertEqual(10, draft(state, 1, 1)["reps"]);
+        Test.assert(exercise(state, 1)["askLoad"] == null);
+        Test.assert(exercise(state, 1)["askReps"] == null);
+        Test.assertEqual("curl1", slot(state, 1, 0)["sid"]);
+        Test.assertEqual("curlw", slot(state, 1, Model.WARMUP_BASE)["sid"]);
+        Test.assertEqual(1, (result["laps"] as Array).size());
+        Test.assertEqual(0, pendingKeys(state).size());
+        Test.assert(apply(state, next) == null);
+        return true;
+    }
+
+    // Removed exercise without watch-logged working sets goes, along with phone-ticked sets and
+    // logged warmups (void laps); lastEntry keeps the removed entryId from being reused.
+    (:test)
+    function testRemovedExerciseWithoutWatchSets(logger as Test.Logger) as Boolean {
+        var state = start(day());
+        // Watch logs a warmup of Row, phone ticks working set 0 of Row; no watch working set.
+        log(state, 0, Model.WARMUP_BASE, STARTED + 10);
+        var withTick = day();
+        tick(withTick, 0, 0, "60kg", 10);
+        apply(state, withTick);
+        // Remove Row from the reply, keeping only Press.
+        var without = reply([entriesOf(day())[1]]);
+        var result = apply(state, without) as Dictionary;
+        Test.assert(valid(state));
+        Test.assertEqual(1, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("e2", exercise(state, 0)["entryId"]);
+        Test.assertEqual(2, (state["session"] as Dictionary)["lastEntry"]);
+        // Both the phone-ticked working set and the watch-logged warmup get void laps.
+        var laps = result["laps"] as Array;
+        Test.assertEqual(2, laps.size());
+        Test.assertEqual(1, (laps[0] as Array)[1]["void"]);
+        Test.assertEqual(1, (laps[1] as Array)[1]["void"]);
+        Test.assert(!((state["record"] as Dictionary)["entries"] as Dictionary).hasKey("e1"));
+        Test.assertEqual(0, LiveLogic.entryKeys((state["record"] as Dictionary)["sets"] as Dictionary,
+            "e1").size());
+        Test.assert(apply(state, without) == null);
+        // Adding a new exercise next gets e3, never reusing e1 or e2.
+        var added = reply([entriesOf(day())[1], curlEntry("curl", "15kg", 10)]);
+        apply(state, added);
+        Test.assertEqual("e3", exercise(state, 1)["entryId"]);
+        Test.assertEqual(3, (state["session"] as Dictionary)["lastEntry"]);
+        return true;
+    }
+
+    // Removed exercise with watch-logged sets stays as LIVE_GONE, drops open/phone sets, keeps its
+    // record entry, never sends again, and comes back to life if a later reply brings it back.
+    (:test)
+    function testRemovedExerciseWithWatchSetsAndBack(logger as Test.Logger) as Boolean {
+        var state = start(day());
+        // Row: watch logs warmup + set 1; phone ticks set 0; set 2 stays open.
+        log(state, 0, Model.WARMUP_BASE, STARTED + 10);
+        log(state, 0, 1, STARTED + 20);
+        send(state);
+        var withTick = day();
+        tick(withTick, 0, 0, "60kg", 10);
+        tick(withTick, 0, 1, "60kg", 10);
+        apply(state, withTick);
+        var without = reply([entriesOf(day())[1]]);
+        var result = apply(state, without) as Dictionary;
+        Test.assert(valid(state));
+        Test.assertEqual(2, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual(1, (exercise(state, 0)["slots"] as Array).size());
+        Test.assertEqual("a2", slot(state, 0, 0)["sid"]);
+        Test.assertEqual(0, (done(state, 0, 0) as Dictionary)["slot"]);
+        Test.assertEqual(1, (exercise(state, 0)["warmupSlots"] as Array).size());
+        Test.assertEqual(Liftosaur.LIVE_GONE, textAt(state, "e1|0"));
+        Test.assertEqual(Liftosaur.LIVE_GONE, textAt(state, "e1|100"));
+        Test.assert(((state["record"] as Dictionary)["entries"] as Dictionary).hasKey("e1"));
+        // Void lap for the dropped phone-ticked set 0.
+        Test.assertEqual(1, (result["laps"] as Array).size());
+        Test.assertEqual(1, ((result["laps"] as Array)[0] as Array)[1]["void"]);
+        // Never sent again while gone, and idempotent on repeat reply.
+        Test.assertEqual(0, pendingKeys(state).size());
+        Test.assert(apply(state, without) == null);
+
+        // Back in a later reply (by set id / Liftosaur entry id): becomes a live exercise again.
+        var back = day();
+        var rowSets = entriesOf(back)[0]["sets"] as Array;
+        entriesOf(back)[0]["sets"] = [rowSets[1], set("a4", "60kg", 10)];
+        // Warmup w1 returns ticked as watch logged it -> confirmed; a2 returns open -> resent.
+        var wu = (entriesOf(back)[0]["warmupSets"] as Array)[0] as Dictionary;
+        wu["completed"] = {"reps" => 5, "weight" => "30kg", "rpe" => null};
+        apply(state, back);
+        Test.assert(valid(state));
+        Test.assertEqual(2, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("e1", exercise(state, 0)["entryId"]);
+        Test.assertEqual(2, (exercise(state, 0)["slots"] as Array).size());
+        // a2 came back open in Liftosaur -> LIVE_UNKNOWN (pending); w1 came back matching -> confirmed.
+        Test.assertEqual(Liftosaur.LIVE_UNKNOWN, textAt(state, "e1|0"));
+        Test.assertEqual("5|3000|||", textAt(state, "e1|100"));
+        Test.assertEqual(1, pendingKeys(state).size());
+        Test.assert(apply(state, back) == null);
+        return true;
+    }
+
+    // Last exercise removed: refused with notShown; removed AND replaced in the same reply: succeeds.
+    (:test)
+    function testLastExerciseRemovedAndReplaced(logger as Test.Logger) as Boolean {
+        var one = reply([entriesOf(day())[0]]);
+        var state = start(one);
+        var empty = reply([]);
+        var refused = apply(state, empty) as Dictionary;
+        Test.assertEqual(true, refused["notShown"]);
+        Test.assertEqual(1, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("Row", exercise(state, 0)["name"]);
+        // Repeat empty reply keeps session and record identical.
+        var again = merge(state["session"] as Dictionary, state["record"] as Dictionary,
+            empty, state["seen"] as Dictionary) as Dictionary;
+        Test.assert(again["session"] == state["session"]);
+        Test.assert(again["record"] == state["record"]);
+
+        // Phone removes the last exercise and adds another in the same reply.
+        var replaced = reply([curlEntry("curl", "15kg", 10)]);
+        var swapped = apply(state, replaced) as Dictionary;
+        Test.assert(valid(state));
+        Test.assertEqual(false, swapped["notShown"]);
+        Test.assertEqual(1, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("Bicep Curl", exercise(state, 0)["name"]);
+        Test.assertEqual("e2", exercise(state, 0)["entryId"]);
+        Test.assert(apply(state, replaced) == null);
+        return true;
+    }
+
+    // Known entry without working sets or unusable counts as present and is left alone.
+    (:test)
+    function testSetlessAndUnusableCountAsPresent(logger as Test.Logger) as Boolean {
+        var state = start(day());
+        var setless = day();
+        entriesOf(setless)[1]["sets"] = [];
+        Test.assert(apply(state, setless) == null);
+        Test.assertEqual(2, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual(2, (exercise(state, 1)["slots"] as Array).size());
+
+        var bad = day();
+        entriesOf(bad)[1]["sets"] = [set("b1", "40kg", 8), set("b2", "40lb", 8)];
+        var result = apply(state, bad) as Dictionary;
+        Test.assertEqual(true, result["notShown"]);
+        Test.assertEqual(2, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("Press", exercise(state, 1)["name"]);
+        return true;
+    }
+
+    // Limits (12 exercises, 10 sets, 60 total) and unusable added entries: that one is left out
+    // with notShown while other changes in the same reply are taken over.
+    (:test)
+    function testExerciseLimitsAndUnusableAdded(logger as Test.Logger) as Boolean {
+        // 12 exercises + 13th added + target change on exercise 0.
+        var entries = [];
+        for (var e = 0; e < Model.MAX_ENTRIES; e++) {
+            entries.add(entry("n" + e.toString(), "Lift " + e.toString(),
+                [set("s" + e.toString() + "-0", "50kg", 8)], []));
+        }
+        var state = start(reply(entries));
+        var over = Fuzz.copy(reply(entries)) as Dictionary;
+        setOf(over, 0, 0)["reps"] = 10;
+        entriesOf(over).add(curlEntry("curl", "15kg", 10));
+        var res = apply(state, over) as Dictionary;
+        Test.assert(valid(state));
+        Test.assertEqual(true, res["notShown"]);
+        Test.assertEqual(Model.MAX_ENTRIES, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual(10, draft(state, 0, 0)["reps"]);
+
+        // 58 working sets + one 3-set entry (over 60 -> skipped) + one 2-set entry (fits -> added).
+        var near = [];
+        for (var e = 0; e < 6; e++) {
+            var list = [];
+            for (var s = 0; s < (e < 5 ? 10 : 8); s++) {
+                list.add(set("m" + e.toString() + "-" + s.toString(), "50kg", 8));
+            }
+            near.add(entry("m" + e.toString(), "Big " + e.toString(), list, []));
+        }
+        state = start(reply(near));
+        var mixed = Fuzz.copy(reply(near)) as Dictionary;
+        entriesOf(mixed).add(entry("too-big", "Too Big",
+            [set("tb1", "20kg", 10), set("tb2", "20kg", 10), set("tb3", "20kg", 10)], []));
+        entriesOf(mixed).add(entry("fits", "Fits",
+            [set("f1", "20kg", 10), set("f2", "20kg", 10)], []));
+        res = apply(state, mixed) as Dictionary;
+        Test.assert(valid(state));
+        Test.assertEqual(true, res["notShown"]);
+        Test.assertEqual(7, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("Fits", exercise(state, 6)["name"]);
+
+        // Added entry with >10 sets is skipped while a valid entry in the same reply is added.
+        state = start(day());
+        var bigSets = [];
+        for (var s = 0; s <= Model.MAX_SETS; s++) {
+            bigSets.add(set("ov" + s.toString(), "20kg", 10));
+        }
+        var combo = day();
+        entriesOf(combo).add(entry("over10", "Over Ten", bigSets, []));
+        entriesOf(combo).add(curlEntry("curl", "15kg", 10));
+        res = apply(state, combo) as Dictionary;
+        Test.assert(valid(state));
+        Test.assertEqual(true, res["notShown"]);
+        Test.assertEqual(3, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("Bicep Curl", exercise(state, 2)["name"]);
+        return true;
+    }
+
+    // Order follows the server; watch-only exercises stay behind the exercise they followed.
+    (:test)
+    function testOrderAndWatchOnlyPlacement(logger as Test.Logger) as Boolean {
+        var first = reply([
+            entry("a", "Alpha", [set("a1", "60kg", 5)], []),
+            entry("b", "Beta", [set("b1", "40kg", 8)], []),
+            entry("c", "Gamma", [set("c1", "20kg", 10)], [])]);
+        var state = start(first);
+        // Log Beta on watch so it stays as watch-only behind Alpha when removed on phone.
+        log(state, 1, 0, STARTED + 10);
+        // Phone removes Beta and moves Gamma before Alpha.
+        var moved = reply([
+            entry("c", "Gamma", [set("c1", "20kg", 10)], []),
+            entry("a", "Alpha", [set("a1", "60kg", 5)], [])]);
+        apply(state, moved);
+        Test.assert(valid(state));
+        Test.assertEqual("Gamma", exercise(state, 0)["name"]);
+        Test.assertEqual("Alpha", exercise(state, 1)["name"]);
+        Test.assertEqual("Beta", exercise(state, 2)["name"]);
+        Test.assert(apply(state, moved) == null);
+
+        // Watch-only at the front stays at the front when the rest reorders.
+        state = start(first);
+        log(state, 0, 0, STARTED + 10);
+        var front = reply([
+            entry("c", "Gamma", [set("c1", "20kg", 10)], []),
+            entry("b", "Beta", [set("b1", "40kg", 8)], [])]);
+        apply(state, front);
+        Test.assertEqual("Alpha", exercise(state, 0)["name"]);
+        Test.assertEqual("Gamma", exercise(state, 1)["name"]);
+        Test.assertEqual("Beta", exercise(state, 2)["name"]);
+        Test.assert(apply(state, front) == null);
+        return true;
+    }
+
+    // Superset label follows the server without touching the running rest.
+    (:test)
+    function testSupersetChangeKeepsRest(logger as Test.Logger) as Boolean {
+        var state = start(day());
+        log(state, 0, 0, STARTED + 10);
+        send(state);
+        var restBefore = (state["session"] as Dictionary)["rest"];
+        Test.assert(restBefore != null);
+        var next = day();
+        tick(next, 0, 0, "60kg", 10);
+        entriesOf(next)[0]["superset"] = "A";
+        entriesOf(next)[1]["superset"] = "A";
+        var res = apply(state, next) as Dictionary;
+        Test.assert(valid(state));
+        Test.assertEqual("A", exercise(state, 0)["superset"]);
+        Test.assertEqual("A", exercise(state, 1)["superset"]);
+        Test.assertEqual(restBefore, (state["session"] as Dictionary)["rest"]);
+        Test.assertEqual("e2", SessionLogic.supersetNext(state["session"] as Dictionary, "e1"));
+        Test.assert((res["changed"] as Array).indexOf("e1") >= 0);
+        Test.assert(apply(state, next) == null);
+        // Clearing superset works too.
+        var cleared = day();
+        tick(cleared, 0, 0, "60kg", 10);
+        apply(state, cleared);
+        Test.assert(exercise(state, 0)["superset"] == null);
+        Test.assert(SessionLogic.supersetNext(state["session"] as Dictionary, "e1") == null);
+        return true;
+    }
+
+    // Rest, lastCompleted and timedRun on a removed exercise clear cleanly without crashing.
+    (:test)
+    function testPointersOnRemovedExercise(logger as Test.Logger) as Boolean {
+        // Timed run on a removed exercise clears timedRun without indexing -1.
+        var withTimed = reply([
+            entriesOf(day())[0],
+            entry("plank", "Plank", [timedSet("p1")], [])]);
+        var state = start(withTimed);
+        state["session"] = SessionLogic.startTimed(state["session"] as Dictionary, "e2", 0,
+            STARTED + 10) as Dictionary;
+        Test.assert((state["session"] as Dictionary)["timedRun"] != null);
+        var noPlank = reply([entriesOf(day())[0]]);
+        apply(state, noPlank);
+        Test.assert(valid(state));
+        Test.assert((state["session"] as Dictionary)["timedRun"] == null);
+
+        // Rest and lastCompleted on a removed exercise (with watch warmup only -> exercise goes).
+        state = start(day());
+        log(state, 1, 0, STARTED + 10);
+        log(state, 0, Model.WARMUP_BASE, STARTED + 20);
+        Test.assertEqual("e1", (state["session"] as Dictionary)["rest"]["entryId"]);
+        Test.assertEqual("e1", (state["session"] as Dictionary)["lastCompleted"]["entryId"]);
+        var noRow = reply([entriesOf(day())[1]]);
+        apply(state, noRow);
+        Test.assert(valid(state));
+        Test.assert((state["session"] as Dictionary)["rest"] == null);
+        var last = (state["session"] as Dictionary)["lastCompleted"] as Dictionary;
+        Test.assertEqual("e2", last["entryId"]);
+        Test.assertEqual(0, last["slot"]);
+
+        // Partially removed exercise: rest and lastCompleted follow the shifted watch-logged slot.
+        state = start(day());
+        log(state, 0, 2, STARTED + 15);
+        apply(state, noRow);
+        Test.assert(valid(state));
+        Test.assertEqual("e1", (state["session"] as Dictionary)["rest"]["entryId"]);
+        Test.assertEqual(0, (state["session"] as Dictionary)["rest"]["slot"]);
+        Test.assertEqual(0, (state["session"] as Dictionary)["lastCompleted"]["slot"]);
+        return true;
+    }
+
+    // Crash between writing the session and writing the record: rekey drops removed exercises and
+    // rebuilds added ones from their sids so nothing duplicates on the next poll.
+    (:test)
+    function testRekeyAfterCrashAddAndRemove(logger as Test.Logger) as Boolean {
+        var state = start(day());
+        var oldRecord = state["record"] as Dictionary;
+        var curl = curlEntry("curl", "15kg", 10);
+        var curlSet = (curl["sets"] as Array)[0] as Dictionary;
+        curlSet["completed"] = {"reps" => 10, "weight" => "15kg", "rpe" => null};
+        // Remove Press (e2) and add Curl (e3) in one merge.
+        var next = reply([entriesOf(day())[0], curl]);
+        apply(state, next);
+        var newSession = state["session"] as Dictionary;
+        // Simulate crash before saving state["record"]: rekey the old record against newSession.
+        var rekeyed = LiveLogic.rekey(newSession, oldRecord);
+        Test.assert(LiveLogic.validRecord(rekeyed));
+        var entries = rekeyed["entries"] as Dictionary;
+        var sets = rekeyed["sets"] as Dictionary;
+        Test.assert(!entries.hasKey("e2"));
+        Test.assertEqual(0, LiveLogic.entryKeys(sets, "e2").size());
+        Test.assert(entries.hasKey("e3"));
+        Test.assertEqual("curl", (entries["e3"] as Array)[0]);
+        Test.assertEqual("curl1", (sets["e3|0"] as Array)[0]);
+        Test.assertEqual("10|1500|||", (sets["e3|0"] as Array)[1]);
+        Test.assertEqual("curl2", (sets["e3|1"] as Array)[0]);
+        Test.assert((sets["e3|1"] as Array)[1] == null);
+        // Idempotent rekey.
+        Test.assert(LiveLogic.rekey(newSession, rekeyed) == rekeyed);
+        // Next poll with the same reply does not duplicate Curl.
+        state["record"] = rekeyed;
+        apply(state, next);
+        Test.assertEqual(2, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("Bicep Curl", exercise(state, 1)["name"]);
+        return true;
+    }
+
+    // Merging a reply that matches the session changes nothing at all (neither session nor record).
+    (:test)
+    function testMatchingReplyChangesNothing(logger as Test.Logger) as Boolean {
+        var first = day();
+        entriesOf(first)[0]["superset"] = "A";
+        entriesOf(first)[1]["superset"] = "A";
+        var state = start(first);
+        var next = Fuzz.copy(first) as Dictionary;
+        entriesOf(next).add(curlEntry("curl", null, null));
+        apply(state, next);
+        Test.assert(valid(state));
+        var res = merge(state["session"] as Dictionary, state["record"] as Dictionary,
+            next, state["seen"] as Dictionary);
+        Test.assert(res == null);
+        return true;
+    }
+
+    // Adding/logging/correcting a set on a removed exercise (kept for its watch-logged sets)
+    // marks the added set LIVE_GONE, never sends anything of the exercise, names it as missing at
+    // upload, and turns the added set back into LIVE_NEW if the exercise returns in a later reply.
+    (:test)
+    function testAddedSetOnRemovedExercise(logger as Test.Logger) as Boolean {
+        var state = start(day());
+        log(state, 0, 0, STARTED + 10);
+        send(state);
+        var without = reply([entriesOf(day())[1]]);
+        apply(state, without);
+        Test.assert(valid(state));
+        Test.assertEqual(0, ((state["record"] as Dictionary)["entries"] as Dictionary)["e1"][1]);
+        Test.assertEqual(Liftosaur.LIVE_GONE, textAt(state, "e1|0"));
+
+        // Lifter adds a set on the watch to the removed exercise.
+        state["session"] = SessionLogic.addSet(state["session"] as Dictionary, "e1") as Dictionary;
+        var addedId = slot(state, 0, 1)["sid"] as String;
+        state["record"] = LiveLogic.rekey(state["session"] as Dictionary,
+            state["record"] as Dictionary);
+        Test.assert(valid(state));
+        Test.assertEqual(Liftosaur.LIVE_GONE, textAt(state, "e1|1"));
+        Test.assert(LiveLogic.wasNew(((state["record"] as Dictionary)["sets"] as Dictionary)["e1|1"]));
+        Test.assert(LiveLogic.rekey(state["session"] as Dictionary,
+            state["record"] as Dictionary) == state["record"]);
+        // Open added set stays through another poll without Row and sends nothing.
+        Test.assertEqual(0, pendingKeys(state).size());
+        Test.assert(apply(state, without) == null);
+        Test.assertEqual(2, (exercise(state, 0)["slots"] as Array).size());
+
+        // Logging the added set and correcting the kept set still send nothing.
+        log(state, 0, 1, STARTED + 20);
+        state["session"] = SessionLogic.correctSet(state["session"] as Dictionary, "e1", 0,
+            {"load100" => 6500, "reps" => 9}, STARTED + 25) as Dictionary;
+        Test.assertEqual(0, pendingKeys(state).size());
+        var body = LiveLogic.body(state["session"] as Dictionary, state["record"] as Dictionary,
+            ["e1|0", "e1|1"], {});
+        Test.assertEqual(0, (body["sets"] as Array).size());
+        Test.assert(apply(state, without) == null);
+
+        // Final upload names Row as missing and sends neither a1 nor the added set.
+        log(state, 1, 0, STARTED + 30);
+        var finished = SessionLogic.copyDictionary(state["session"] as Dictionary);
+        finished["status"] = "completed";
+        finished["endedAt"] = NOW;
+        var job = UploadLogic.makeJob(finished) as Dictionary;
+        var uploadRec = LiveLogic.markDeleted(finished, state["record"] as Dictionary);
+        var mapped = UploadLogic.mapLive(job, without, uploadRec) as Dictionary;
+        var sentRows = (mapped["setsBody"] as Dictionary)["sets"] as Array;
+        Test.assertEqual(1, sentRows.size());
+        Test.assert(rowById(sentRows, "b1") != null);
+        Test.assert(rowById(sentRows, "a1") == null);
+        Test.assert(rowById(sentRows, addedId) == null);
+        Test.assertEqual("Row", (mapped["missed"] as Array)[0]);
+        // Even if Row's entryId appears at Save without a live merge (or without rekey), nothing
+        // of Row is sent and Row is named as missing.
+        var unRekeyed = SessionLogic.copyDictionary(uploadRec);
+        var reducedSets = SessionLogic.copyDictionary(uploadRec["sets"] as Dictionary);
+        reducedSets.remove("e1|1");
+        unRekeyed["sets"] = reducedSets;
+        var mappedWithRow = UploadLogic.mapLive(job, day(), unRekeyed) as Dictionary;
+        var withRowSent = (mappedWithRow["setsBody"] as Dictionary)["sets"] as Array;
+        Test.assert(rowById(withRowSent, "a1") == null);
+        Test.assert(rowById(withRowSent, addedId) == null);
+        Test.assertEqual("Row", (mappedWithRow["missed"] as Array)[0]);
+
+        // Row comes back in a later reply: added set becomes LIVE_NEW and is appended.
+        var back = day();
+        entriesOf(back)[0]["sets"] = [set("a1", "60kg", 10), set("a4", "60kg", 10)];
+        apply(state, back);
+        Test.assert(valid(state));
+        Test.assertEqual(2, ((state["record"] as Dictionary)["entries"] as Dictionary)["e1"][1]);
+        Test.assertEqual(3, (exercise(state, 0)["slots"] as Array).size());
+        Test.assertEqual(addedId, slot(state, 0, 2)["sid"]);
+        Test.assertEqual(Liftosaur.LIVE_NEW, textAt(state, "e1|2"));
+        var rows = send(state);
+        var appended = rowById(rows, addedId) as Dictionary;
+        Test.assertEqual(true, appended["append"]);
+        var existing = rowById(rows, "a1") as Dictionary;
+        Test.assert(existing["append"] == null);
+        Test.assertEqual("65kg", existing["completed"]["weight"]);
+        return true;
+    }
+
+    // Step 2's case: every existing row is LIVE_GONE while the exercise is still in Liftosaur
+    // (planned > 0). A set added on the watch is LIVE_NEW and appended as today.
+    (:test)
+    function testAddedSetOnPresentExerciseWithAllGoneSets(logger as Test.Logger) as Boolean {
+        var first = reply([
+            entry("row", "Row", [set("a1", "60kg", 10)], []),
+            entry("press", "Press", [set("b1", "40kg", 8)], [])]);
+        var state = start(first);
+        log(state, 0, 0, STARTED + 10);
+        // Simulate all stored rows of Row being LIVE_GONE while Row's entry is still present.
+        var rec = SessionLogic.copyDictionary(state["record"] as Dictionary);
+        var sets = SessionLogic.copyDictionary(rec["sets"] as Dictionary);
+        sets["e1|0"] = ["a1", Liftosaur.LIVE_GONE];
+        rec["sets"] = sets;
+        state["record"] = rec;
+        Test.assertEqual(1, (rec["entries"] as Dictionary)["e1"][1]);
+
+        state["session"] = SessionLogic.addSet(state["session"] as Dictionary, "e1") as Dictionary;
+        var addedId = slot(state, 0, 1)["sid"] as String;
+        state["record"] = LiveLogic.rekey(state["session"] as Dictionary,
+            state["record"] as Dictionary);
+        Test.assertEqual(Liftosaur.LIVE_NEW, textAt(state, "e1|1"));
+        log(state, 0, 1, STARTED + 20);
+        var rows = send(state);
+        var appended = rowById(rows, addedId) as Dictionary;
+        Test.assertEqual(true, appended["append"]);
+        Test.assert(rowById(rows, "a1") == null);
+        return true;
+    }
+
+    // Last exercise refused removal ("Phone change not shown"): logged, corrected and added sets
+    // are never sent while the entry is absent, and become sendable again if it returns.
+    (:test)
+    function testRefusedLastExerciseDoesNotSendAndComesBack(logger as Test.Logger) as Boolean {
+        var one = reply([entriesOf(day())[0]]);
+        var state = start(one);
+        var empty = reply([]);
+        var refused = apply(state, empty) as Dictionary;
+        Test.assertEqual(true, refused["notShown"]);
+        Test.assert(valid(state));
+        Test.assertEqual(0, ((state["record"] as Dictionary)["entries"] as Dictionary)["e1"][1]);
+
+        // Log an original set, add a set and log it: nothing is pending or built.
+        log(state, 0, 0, STARTED + 10);
+        state["session"] = SessionLogic.addSet(state["session"] as Dictionary, "e1") as Dictionary;
+        var addedId = slot(state, 0, 3)["sid"] as String;
+        state["record"] = LiveLogic.rekey(state["session"] as Dictionary,
+            state["record"] as Dictionary);
+        Test.assertEqual(Liftosaur.LIVE_GONE, textAt(state, "e1|3"));
+        log(state, 0, 3, STARTED + 20);
+        Test.assertEqual(0, pendingKeys(state).size());
+        var body = LiveLogic.body(state["session"] as Dictionary, state["record"] as Dictionary,
+            ["e1|0", "e1|3"], {});
+        Test.assertEqual(0, (body["sets"] as Array).size());
+
+        // Another empty reply trims open sets and keeps the watch-logged ones as LIVE_GONE.
+        apply(state, empty);
+        Test.assert(valid(state));
+        Test.assertEqual(2, (exercise(state, 0)["slots"] as Array).size());
+        Test.assertEqual(Liftosaur.LIVE_GONE, textAt(state, "e1|0"));
+        Test.assertEqual(Liftosaur.LIVE_GONE, textAt(state, "e1|1"));
+        Test.assertEqual(0, pendingKeys(state).size());
+
+        // Exercise comes back: original set is resent, watch-added set becomes LIVE_NEW.
+        apply(state, one);
+        Test.assert(valid(state));
+        Test.assertEqual(3, ((state["record"] as Dictionary)["entries"] as Dictionary)["e1"][1]);
+        Test.assertEqual(4, (exercise(state, 0)["slots"] as Array).size());
+        Test.assertEqual(Liftosaur.LIVE_NEW, textAt(state, "e1|3"));
+        var rows = send(state);
+        Test.assert(rowById(rows, "a1") != null);
+        Test.assert((rowById(rows, "a1") as Dictionary)["append"] == null);
+        Test.assertEqual(true, (rowById(rows, addedId) as Dictionary)["append"]);
+
+        // Refused last exercise returning with different set ids: an original logged set stays
+        // LIVE_GONE (not falsely appended), while a watch-added set becomes LIVE_NEW.
+        state = start(one);
+        apply(state, empty);
+        log(state, 0, 0, STARTED + 10);
+        state["session"] = SessionLogic.addSet(state["session"] as Dictionary, "e1") as Dictionary;
+        var extraId = slot(state, 0, 3)["sid"] as String;
+        state["record"] = LiveLogic.rekey(state["session"] as Dictionary,
+            state["record"] as Dictionary);
+        log(state, 0, 3, STARTED + 20);
+        var different = reply([entry("row", "Row", [set("a9", "60kg", 10)], [])]);
+        apply(state, different);
+        Test.assert(valid(state));
+        Test.assertEqual(Liftosaur.LIVE_GONE, textAt(state, "e1|0"));
+        Test.assertEqual(Liftosaur.LIVE_NEW, textAt(state, "e1|2"));
+        rows = send(state);
+        Test.assertEqual(1, rows.size());
+        Test.assertEqual(true, (rowById(rows, extraId) as Dictionary)["append"]);
+        return true;
+    }
+
+    // Phone removed exercises before the link opened: the record lacks them, so merge removes
+    // those without watch-logged sets and keeps watch-logged sets as LIVE_GONE (not sent, missed).
+    (:test)
+    function testRemovedBeforeLinkOpened(logger as Test.Logger) as Boolean {
+        var three = reply([
+            entry("squat", "Squat", [set("s1", "100kg", 5), set("s2", "100kg", 5)], []),
+            entry("bench", "Bench Press", [set("b1", "60kg", 8), set("b2", "60kg", 8)], []),
+            entry("chin", "Chin Up", [set("c1", "0kg", 8), set("c2", "0kg", 8)], [])]);
+        var routine = Catalog.parseRoutine(Fuzz.copy(three) as Dictionary, 1, 1) as Dictionary;
+        var session = Catalog.createSession(routine["id"] as String, "session-1", 1, STARTED,
+            null, {"routines" => [routine]}) as Dictionary;
+        var onlySquat = reply([entriesOf(three)[0]]);
+        var record = LiveLogic.open(session, onlySquat, Liftosaur.LIVE_JOINED) as Dictionary;
+        Test.assert(((record["entries"] as Dictionary)["e2"]) == null);
+        Test.assert(((record["entries"] as Dictionary)["e3"]) == null);
+        var state = {"session" => session, "record" => record, "seen" => {}};
+        apply(state, onlySquat);
+        Test.assert(valid(state));
+        Test.assertEqual(1, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("e1", exercise(state, 0)["entryId"]);
+        Test.assert(apply(state, onlySquat) == null);
+
+        // With a set logged on the watch before the link opened: watch-logged set stays LIVE_GONE,
+        // open sets go, nothing is sent, and the final upload names Bench Press as missing.
+        session = Catalog.createSession(routine["id"] as String, "session-1", 1, STARTED,
+            null, {"routines" => [routine]}) as Dictionary;
+        state = {"session" => session, "record" => LiveLogic.open(session, onlySquat,
+            Liftosaur.LIVE_JOINED) as Dictionary, "seen" => {}};
+        log(state, 1, 0, STARTED + 10);
+        apply(state, onlySquat);
+        Test.assert(valid(state));
+        Test.assertEqual(2, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("e2", exercise(state, 1)["entryId"]);
+        Test.assertEqual(1, (exercise(state, 1)["slots"] as Array).size());
+        Test.assert(done(state, 1, 0) != null);
+        Test.assertEqual(0, ((state["record"] as Dictionary)["entries"] as Dictionary)["e2"][1]);
+        Test.assertEqual(Liftosaur.LIVE_GONE, textAt(state, "e2|0"));
+        Test.assertEqual(0, pendingKeys(state).size());
+        Test.assert(apply(state, onlySquat) == null);
+
+        log(state, 0, 0, STARTED + 20);
+        var finished = SessionLogic.copyDictionary(state["session"] as Dictionary);
+        finished["status"] = "completed";
+        finished["endedAt"] = NOW;
+        var mapped = UploadLogic.mapLive(UploadLogic.makeJob(finished) as Dictionary, onlySquat,
+            LiveLogic.markDeleted(finished, state["record"] as Dictionary)) as Dictionary;
+        var sentRows = (mapped["setsBody"] as Dictionary)["sets"] as Array;
+        Test.assertEqual(1, sentRows.size());
+        Test.assert(rowById(sentRows, "s1") != null);
+        Test.assertEqual("Bench Press", (mapped["missed"] as Array)[0]);
+        return true;
+    }
+
+    // Reply entry whose entryId matches an unrecorded session exercise's liftosaurEntryId is
+    // adopted into the record (never duplicated as an added exercise); if unusable it is left
+    // alone; duplicate liftosaurEntryId matches at most one reply entry each.
+    (:test)
+    function testUnrecordedMatchedByLiftosaurId(logger as Test.Logger) as Boolean {
+        // Swapped on the phone before the link opened: LiveLogic.open leaves e2 out of the record.
+        var first = day();
+        var routine = Catalog.parseRoutine(Fuzz.copy(first) as Dictionary, 1, 1) as Dictionary;
+        var session = Catalog.createSession(routine["id"] as String, "session-1", 1, STARTED,
+            null, {"routines" => [routine]}) as Dictionary;
+        var swapReply = swapped("Dip", "20kg", 6);
+        var record = LiveLogic.open(session, swapReply, Liftosaur.LIVE_JOINED) as Dictionary;
+        Test.assert(((record["entries"] as Dictionary)["e2"]) == null);
+        var state = {"session" => session, "record" => record, "seen" => {}};
+        log(state, 1, 0, STARTED + 10);
+        apply(state, swapReply);
+        Test.assert(valid(state));
+        Test.assertEqual(2, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("e2", exercise(state, 1)["entryId"]);
+        Test.assertEqual("Dip", exercise(state, 1)["name"]);
+        Test.assertEqual("b1", slot(state, 1, 0)["sid"]);
+        Test.assertEqual(4000, (done(state, 1, 0) as Dictionary)["load100"]);
+        Test.assertEqual(2000, draft(state, 1, 1)["load100"]);
+        Test.assertEqual("press", ((state["record"] as Dictionary)["entries"] as Dictionary)["e2"][0]);
+        Test.assert(apply(state, swapReply) == null);
+        var rows = send(state);
+        Test.assertEqual(1, rows.size());
+        Test.assertEqual("b1", (rows[0] as Dictionary)["setId"]);
+        Test.assert((rows[0] as Dictionary)["append"] == null);
+
+        // Unusable matching entry (mixed kg/lb, or no working sets): left alone, not added.
+        session = Catalog.createSession(routine["id"] as String, "session-1", 1, STARTED,
+            null, {"routines" => [routine]}) as Dictionary;
+        var onlyRow = reply([entriesOf(first)[0]]);
+        state = {"session" => session, "record" => LiveLogic.open(session, onlyRow,
+            Liftosaur.LIVE_JOINED) as Dictionary, "seen" => {}};
+        var badPress = day();
+        entriesOf(badPress)[1]["sets"] = [set("b1", "40kg", 8), set("b2", "40lb", 8)];
+        var res = apply(state, badPress) as Dictionary;
+        Test.assert(valid(state));
+        Test.assertEqual(true, res["notShown"]);
+        Test.assertEqual(2, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("Press", exercise(state, 1)["name"]);
+        Test.assert(((state["record"] as Dictionary)["entries"] as Dictionary)["e2"] == null);
+
+        // Two session exercises with the same liftosaurEntryId: one reply entry matches only one.
+        var dup = reply([
+            entry("row", "Row", [set("a1", "60kg", 10)], []),
+            entry("press", "Press", [set("b1", "40kg", 8)], []),
+            entry("press", "Press", [set("c1", "40kg", 8)], [])]);
+        var dupRoutine = Catalog.parseRoutine(Fuzz.copy(dup) as Dictionary, 1, 1) as Dictionary;
+        session = Catalog.createSession(dupRoutine["id"] as String, "session-1", 1, STARTED,
+            null, {"routines" => [dupRoutine]}) as Dictionary;
+        var oneRow = reply([entriesOf(dup)[0]]);
+        state = {"session" => session, "record" => LiveLogic.open(session, oneRow,
+            Liftosaur.LIVE_JOINED) as Dictionary, "seen" => {}};
+        var onePress = reply([entriesOf(dup)[0], entriesOf(dup)[1]]);
+        apply(state, onePress);
+        Test.assert(valid(state));
+        Test.assertEqual(2, ((state["session"] as Dictionary)["exercises"] as Array).size());
+        Test.assertEqual("e2", exercise(state, 1)["entryId"]);
+        Test.assertEqual("b1", slot(state, 1, 0)["sid"]);
+        Test.assert(apply(state, onePress) == null);
         return true;
     }
 }

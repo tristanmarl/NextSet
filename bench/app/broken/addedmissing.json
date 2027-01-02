@@ -1,0 +1,17 @@
+{
+    "about": "Sets logged on an exercise added on the phone are not sent to Liftosaur. Check 1 must fail.",
+    "scenario": "sync-ex-add",
+    "check": "1",
+    "patches": [
+        {
+            "file": "LiveLogic.mc",
+            "old": "            if (entry == null || entryGone(entry)) {",
+            "new": "            if (entry == null || entryGone(entry) || LiveMerge.entryNumber(id) > 3) {"
+        },
+        {
+            "file": "UploadLogic.mc",
+            "old": "        if (source == null) {\n            addMissed(missed, job[\"substitutions\"], saved[\"name\"]);\n            return 0;\n        }",
+            "new": "        if (source == null || LiveMerge.entryNumber(saved[\"entryId\"] as String) > 3) {\n            addMissed(missed, job[\"substitutions\"], saved[\"name\"]);\n            return 0;\n        }"
+        }
+    ]
+}

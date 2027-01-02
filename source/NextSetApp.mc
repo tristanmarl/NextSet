@@ -318,11 +318,17 @@ class NextSetApp extends Application.AppBase {
         WatchUi.requestUpdate();
     }
 
-    // The note over the screen that shows this exercise, null for none.
+    // The note over the screen that shows this exercise, null for none. "" in _phoneIds marks a
+    // list change (add, remove, reorder) that shows over the Overview whatever exercise is focused.
     public function phoneText(entryId as String) as String? {
-        if (_phoneText == null || LiftosaurLogic.isDue(_phoneUntil, System.getTimer()) ||
-            (_phoneIds != null && (_phoneIds as Array).indexOf(entryId) < 0)) {
+        if (_phoneText == null || LiftosaurLogic.isDue(_phoneUntil, System.getTimer())) {
             return null;
+        }
+        if (_phoneIds != null) {
+            var ids = _phoneIds as Array;
+            if (ids.indexOf(entryId) < 0 && !(overviewShown && ids.indexOf("") >= 0)) {
+                return null;
+            }
         }
         return _phoneText;
     }

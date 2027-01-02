@@ -752,7 +752,8 @@ class LiveLink {
         // Checking a whole day and mapping it are a callback each.
         if (ok && !_checked) {
             Breadcrumb.enter(Breadcrumb.STEP_LIVE_OPEN, 0, 0);
-            var valid = Model.validLiftosaurWorkout(_data);
+            var valid = purpose.equals(Liftosaur.REQ_LIVE_PREVIEW) ?
+                Model.validLiftosaurWorkout(_data) : Model.validLiveWorkout(_data);
             Breadcrumb.leave();
             if (valid) {
                 _checked = true;
@@ -938,6 +939,10 @@ class LiveLink {
             return;
         }
         var due = _lookedAt == null ? now : (_lookedAt as Number) + (_lookSoon ? LOOK_SOON_MS : LOOK_MS);
+        var key = getApp().keyAt;
+        if (key != null && now - (key as Number) < LiveLogic.AFTER_KEY_MS) {
+            due = later(due, (key as Number) + LiveLogic.AFTER_KEY_MS);
+        }
         if (due - now > 0) {
             _sync.liveAt(due);
         } else if (!_sync.lookScreen(resting)) {

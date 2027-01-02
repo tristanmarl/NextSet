@@ -14,21 +14,21 @@ module LiveMerge {
     const REDUCE_PART = 3;
     const PART = 1;
 
-    // One raw look per exercise of the reply that the record knows, null when the reply is no
-    // workout; reducePart makes them usable. Takes the other entries out of the reply.
-    function reduce(reply as Object?, record as Dictionary) as Array? {
+    // One raw look per exercise of the reply, null when the reply is no workout; reducePart makes
+    // them usable. Unknown entries have null as session id.
+    function reduce(reply as Object?, record as Dictionary, session as Dictionary?) as Array? {
         var workout = Catalog.workoutFromReply(reply);
         if (workout == null || !(workout["entries"] instanceof Array) ||
             !(workout["dayData"] instanceof Dictionary)) {
             return null;
         }
         var ids = [];
-        var sources = knownEntries(workout["entries"] as Array, record, ids);
+        var sources = knownEntries(workout["entries"] as Array, record, session, ids);
         var looks = [];
         var usable = [];
         for (var i = 0; i < sources.size(); i++) {
-            var source = sources[i] as Dictionary;
-            if (allSets(source["sets"])) {
+            var source = sources[i];
+            if (source instanceof Dictionary && allSets((source as Dictionary)["sets"])) {
                 usable.add(source);
                 looks.add([ids[i], source, null, null]);
             } else {
@@ -96,15 +96,12 @@ module LiveMerge {
         return true;
     }
 
-    // The reply's entries that are one of the record's exercises, by a set id, else by Liftosaur's
-    // entry id; ids gets the session entryId of each.
-    function knownEntries(entries as Array, record as Dictionary, ids as Array) as Array {
-        var owner = {};
-        var sets = record["sets"] as Dictionary;
-        var keys = sets.keys();
-        for (var i = 0; i < keys.size(); i++) {
-            owner[(sets[keys[i]] as Array)[0]] = LiveLogic.keyEntry(keys[i] as String);
-        }
+    // Maps every reply entry to its session entryId (by set id, else by Liftosaur's entry id in
+    // the record, else by an unrecorded session exercise's liftosaurEntryId), or null when
+    // unknown; ids gets that session entryId (or null) for each entry.
+    function knownEntries(entries as Array, record as Dictionary, session as Dictionary?,
+                          ids as Array) as Array {
+        var owner = ownerMap(record["sets"] as Dictionary);
         var found = new [entries.size()];
         var taken = {};
         for (var e = 0; e < entries.size(); e++) {
@@ -124,7 +121,6 @@ module LiveMerge {
         }
         var known = record["entries"] as Dictionary;
         var names = known.keys();
-        var kept = [];
         for (var e = 0; e < entries.size(); e++) {
             for (var i = 0; found[e] == null && entries[e] instanceof Dictionary && i < names.size(); i++) {
                 if (!taken.hasKey(names[i]) && Model.sameString((known[names[i]] as Array)[0],
@@ -133,10 +129,26 @@ module LiveMerge {
                     taken[names[i]] = true;
                 }
             }
-            if (found[e] != null) {
-                kept.add(entries[e]);
-                ids.add(found[e]);
+        }
+        var exercises = session != null && session["exercises"] instanceof Array ?
+            session["exercises"] as Array : [];
+        var kept = [];
+        for (var e = 0; e < entries.size(); e++) {
+            if (found[e] == null && entries[e] instanceof Dictionary) {
+                var liftId = (entries[e] as Dictionary)["entryId"];
+                for (var i = 0; i < exercises.size(); i++) {
+                    var ex = exercises[i] as Dictionary;
+                    var id = ex["entryId"];
+                    if (id != null && known[id] == null && !taken.hasKey(id) &&
+                        Model.sameString(ex["liftosaurEntryId"], liftId)) {
+                        found[e] = id;
+                        taken[id] = true;
+                        break;
+                    }
+                }
             }
+            kept.add(entries[e]);
+            ids.add(found[e]);
         }
         return kept;
     }
@@ -371,30 +383,81 @@ module LiveMerge {
     function watchOnly(watch as Array, planned as Number) as Boolean {
         var row = watch[3];
         if (watch[2] == null || row == null ||
-            Model.sameString((row as Array)[1], Liftosaur.LIVE_NEW)) {
+            Model.sameString((row as Array)[1], Liftosaur.LIVE_NEW) ||
+            LiveLogic.wasNew(row)) {
             return true;
         }
         var number = watch[1] as Number;
-        return number < Model.WARMUP_BASE && number >= planned &&
-            !Model.sameString((row as Array)[1], Liftosaur.LIVE_GONE);
+        return (row as Array).size() < 3 && planned > 0 && number < Model.WARMUP_BASE &&
+            number >= planned && !Model.sameString((row as Array)[1], Liftosaur.LIVE_GONE);
+    }
+
+    // Pairs an unrecorded session exercise's sid-less slots by position with the reply's sets,
+    // dropping open planned sets the phone already removed.
+    function adoptWatch(part as Dictionary, exercise as Dictionary, watch as Array,
+                        working as Array, warmups as Array) as Array {
+        var planCount = exercise["liftosaurPlannedSetCount"] instanceof Number ?
+            exercise["liftosaurPlannedSetCount"] as Number : 0;
+        var kept = [];
+        for (var i = 0; i < watch.size(); i++) {
+            var w = watch[i] as Array;
+            var slot = w[0] as Dictionary;
+            var number = w[1] as Number;
+            if (slot["sid"] == null && w[3] == null) {
+                if (number < Model.WARMUP_BASE) {
+                    if (number < working.size()) {
+                        var sid = (working[number] as Array)[0];
+                        w[2] = sid;
+                        w[3] = [sid, null];
+                    } else if (slot["completed"] == null && number < planCount) {
+                        put(part["moves"], number, -1);
+                        part["visible"] = true;
+                        continue;
+                    }
+                } else {
+                    var wi = number - Model.WARMUP_BASE;
+                    if (wi < warmups.size()) {
+                        var sid = (warmups[wi] as Array)[0];
+                        w[2] = sid;
+                        w[3] = [sid, null];
+                    } else if (slot["completed"] == null) {
+                        put(part["moves"], number, -1);
+                        part["visible"] = true;
+                        continue;
+                    }
+                }
+            }
+            kept.add(w);
+        }
+        return kept;
     }
 
     function mergeExercise(ctx as Dictionary, look as Array) as Void {
+        if (look[0] == null) {
+            return;
+        }
         var session = ctx["session"] as Dictionary;
         var record = ctx["record"] as Dictionary;
         var entryId = look[0] as String;
         var index = SessionLogic.exerciseIndex(session, entryId);
-        var known = (record["entries"] as Dictionary)[entryId];
+        var curEntries = ctx["entries"] != null ? ctx["entries"] as Dictionary :
+            record["entries"] as Dictionary;
+        var known = curEntries[entryId];
         // A look reducePart has not reached, or an exercise without working sets.
-        if (index < 0 || known == null || look[2] == null || look[1] == false) {
+        if (index < 0 || look[2] == null || look[1] == false) {
             return;
         }
         if (look[1] == null) {
             ctx["notShown"] = true;
             return;
         }
-        var exercise = (session["exercises"] as Array)[index] as Dictionary;
         var entry = look[1] as Dictionary;
+        if (known == null && (curEntries.size() >= Model.MAX_ENTRIES ||
+                !Model.validNonblankText(entry["liftosaurEntryId"], 64))) {
+            ctx["notShown"] = true;
+            return;
+        }
+        var exercise = (session["exercises"] as Array)[index] as Dictionary;
         var swapped = !Model.sameString(entry["exerciseId"], exercise["exerciseId"]) ||
             !Model.sameString(entry["name"], exercise["name"]);
         var retype = retyped(exercise, entry);
@@ -406,10 +469,17 @@ module LiveMerge {
         var fresh = reshape ?
             Catalog.sessionExercise(entry, null, ctx["config"] as Dictionary?) : null;
         var shape = reshape ? fresh as Dictionary : exercise;
-        var planned = (known as Array)[1] as Number;
-        var watch = watchSets(exercise, record);
         var working = look[2] as Array;
         var warmups = look[3] as Array;
+        var planned = known != null ? (known as Array)[1] as Number : working.size();
+        var watch = watchSets(exercise, record);
+        var part = {"exercise" => exercise, "shape" => shape, "reshape" => reshape,
+            "signs" => false, "planned" => planned,
+            "sequence" => ctx["sequence"], "laps" => [], "moves" => {}, "at" => {},
+            "logged" => [], "visible" => reshape, "opened" => false, "notShown" => false};
+        if (known == null) {
+            watch = adoptWatch(part, exercise, watch, working, warmups);
+        }
 
         var server = {};
         for (var i = 0; i < working.size(); i++) {
@@ -435,10 +505,7 @@ module LiveMerge {
                 opened++;
             }
         }
-        var part = {"exercise" => exercise, "shape" => shape, "reshape" => reshape,
-            "signs" => !reshape && opened == 1, "planned" => planned,
-            "sequence" => ctx["sequence"], "laps" => [], "moves" => {}, "at" => {},
-            "logged" => [], "visible" => reshape, "opened" => false, "notShown" => false};
+        part["signs"] = !reshape && opened == 1;
 
         part["watch"] = watch;
         part["server"] = server;
@@ -490,15 +557,15 @@ module LiveMerge {
             var number = w[1] as Number;
             if (number < Model.WARMUP_BASE && (w[2] == null || server[w[2]] == null) &&
                     goneSet(ctx, part, w, lists)) {
-                var aligned = part["reshape"] != true && number < oldTargets.size() &&
-                    targets.size() == (lists[0] as Array).size() - 1;
-                if (aligned) {
-                    targets.add(oldTargets[number]);
-                }
-                // A logged set the phone removed keeps its place.
+                // A logged set the phone removed keeps its place and a target slot.
                 var row = (lists[1] as Array)[(lists[1] as Array).size() - 1];
-                if (row != null && Model.sameString((row as Array)[1], Liftosaur.LIVE_GONE) &&
-                        number < (lists[0] as Array).size() - 1) {
+                var gone = row != null && Model.sameString((row as Array)[1], Liftosaur.LIVE_GONE);
+                var aligned = gone && targets.size() == (lists[0] as Array).size() - 1;
+                if (aligned) {
+                    targets.add(number < oldTargets.size() ? oldTargets[number] :
+                        newTargets[newTargets.size() - 1]);
+                }
+                if (gone && number < (lists[0] as Array).size() - 1) {
                     for (var l = 0; l < 3; l++) {
                         moveLast(lists[l] as Array, number);
                     }
@@ -631,8 +698,14 @@ module LiveMerge {
             if (part["opened"] == true) {
                 next["closedEarly"] = false;
             }
-            if (next["askLoad"] == true && hasWeight(slots)) {
+            if (next["askLoad"] == true && (entry["askLoad"] != true || hasWeight(slots))) {
                 next.remove("askLoad");
+                part["visible"] = true;
+            }
+            if (next["askReps"] == true && (entry["askReps"] != true ||
+                    SessionLogic.nextSlot(next) < 0)) {
+                next.remove("askReps");
+                part["visible"] = true;
             }
             var all = ctx["exercises"];
             if (all == null) {
@@ -672,13 +745,17 @@ module LiveMerge {
             }
             LiveLogic.replaceRows(sets, keys, newRows);
         }
-        var known = (record["entries"] as Dictionary)[entryId] as Array;
-        if (known[1] != serverCount || reshape) {
+        var curEntries = ctx["entries"] != null ? ctx["entries"] as Dictionary :
+            record["entries"] as Dictionary;
+        var known = curEntries[entryId] as Array?;
+        if (known == null || (known as Array)[1] != serverCount || reshape) {
             if (ctx["entries"] == null) {
                 ctx["entries"] = SessionLogic.copyDictionary(record["entries"] as Dictionary);
             }
-            put(ctx["entries"], entryId, [known[0], serverCount,
-                reshape ? entry["prompts"] : known[2]]);
+            put(ctx["entries"], entryId, [
+                known == null ? entry["liftosaurEntryId"] : (known as Array)[0],
+                serverCount,
+                known == null || reshape ? entry["prompts"] : (known as Array)[2]]);
         }
     }
 
@@ -949,13 +1026,20 @@ module LiveMerge {
             slot = made[0] as Dictionary;
         } else {
             slot = Catalog.slotFor(target, type.equals("timed"));
-            // A weight the plan does not give: the one the lifter entered for the set before.
+            // A weight or reps the plan does not give: what the lifter entered for the set before.
+            var slots = (part["exercise"] as Dictionary)["slots"] as Array;
             if (loaded && shape["askLoad"] != true && target["load100"] == 0 &&
                 part["reshape"] != true) {
-                var slots = (part["exercise"] as Dictionary)["slots"] as Array;
                 var last = (slots[slots.size() - 1]["draft"] as Dictionary)["load100"];
                 if (last != null) {
                     put(slot["draft"], "load100", last);
+                }
+            }
+            if (!type.equals("timed") && shape["askReps"] != true && target["reps"] == null &&
+                part["reshape"] != true) {
+                var lastReps = (slots[slots.size() - 1]["draft"] as Dictionary)["reps"];
+                if (lastReps != null) {
+                    put(slot["draft"], "reps", lastReps);
                 }
             }
         }
@@ -1240,18 +1324,22 @@ module LiveMerge {
     }
 
     // Rest, last set and timed run follow their set; moves: entryId => {old slot => new, -1 gone
-    // or open again}.
+    // or open again}. Pointers to an exercise that is gone clear as for a removed set.
     function movePointers(session as Dictionary, moves as Dictionary) as Void {
         var rest = session["rest"];
         if (rest instanceof Dictionary) {
-            var to = moved(moves, rest as Dictionary);
+            var missing = SessionLogic.exerciseIndex(session,
+                (rest as Dictionary)["entryId"] as String) < 0;
+            var to = missing ? -1 : moved(moves, rest as Dictionary);
             if (to != null) {
                 session["rest"] = to < 0 ? null : withSlot(rest as Dictionary, to);
             }
         }
         var last = session["lastCompleted"];
         if (last instanceof Dictionary) {
-            var to = moved(moves, last as Dictionary);
+            var missing = SessionLogic.exerciseIndex(session,
+                (last as Dictionary)["entryId"] as String) < 0;
+            var to = missing ? -1 : moved(moves, last as Dictionary);
             if (to != null) {
                 session["lastCompleted"] = to < 0 ? SessionLogic.latestPointer(session) :
                     withSlot(last as Dictionary, to);
@@ -1259,19 +1347,24 @@ module LiveMerge {
         }
         var run = session["timedRun"];
         if (run instanceof Dictionary) {
-            var to = moved(moves, run as Dictionary);
-            var slot = (run as Dictionary)["slot"] as Number;
-            if (to != null) {
-                slot = to;
-            }
-            var index = SessionLogic.exerciseIndex(session, (run as Dictionary)["entryId"] as String);
-            var exercise = (session["exercises"] as Array)[index] as Dictionary;
-            var target = slot < 0 ? null : Model.slotAt(exercise, slot);
-            if (target == null || (target as Dictionary)["completed"] != null ||
-                !Model.sameString(exercise["loadType"], "timed")) {
+            var index = SessionLogic.exerciseIndex(session,
+                (run as Dictionary)["entryId"] as String);
+            if (index < 0) {
                 session["timedRun"] = null;
-            } else if (to != null) {
-                session["timedRun"] = withSlot(run as Dictionary, slot);
+            } else {
+                var to = moved(moves, run as Dictionary);
+                var slot = (run as Dictionary)["slot"] as Number;
+                if (to != null) {
+                    slot = to;
+                }
+                var exercise = (session["exercises"] as Array)[index] as Dictionary;
+                var target = slot < 0 ? null : Model.slotAt(exercise, slot);
+                if (target == null || (target as Dictionary)["completed"] != null ||
+                    !Model.sameString(exercise["loadType"], "timed")) {
+                    session["timedRun"] = null;
+                } else if (to != null) {
+                    session["timedRun"] = withSlot(run as Dictionary, slot);
+                }
             }
         }
     }
@@ -1290,5 +1383,762 @@ module LiveMerge {
         var copy = SessionLogic.copyDictionary(pointer);
         copy["slot"] = slot;
         return copy;
+    }
+
+    // ---- Step 3: exercise removal, addition, order and supersets ----
+
+    // set id => session entryId from record["sets"].
+    function ownerMap(sets as Dictionary) as Dictionary {
+        var owner = {};
+        var keys = sets.keys();
+        for (var i = 0; i < keys.size(); i++) {
+            var key = keys[i] as String;
+            owner[(sets[key] as Array)[0]] = LiveLogic.keyEntry(key);
+        }
+        return owner;
+    }
+
+    // session entryId => [key, ...] in one pass over record["sets"].
+    function keysByEntry(sets as Dictionary) as Dictionary {
+        var map = {};
+        var keys = sets.keys();
+        for (var i = 0; i < keys.size(); i++) {
+            var key = keys[i] as String;
+            var id = LiveLogic.keyEntry(key);
+            var list = map[id];
+            if (list == null) {
+                list = [];
+                map[id] = list;
+            }
+            (list as Array).add(key);
+        }
+        return map;
+    }
+
+    // Session entryId of a look: its own when known at reduce time, else by set id in owner (for
+    // an exercise added earlier in the same reply, without changing looks).
+    function lookEntryId(look as Array, owner as Dictionary?) as String? {
+        if (look[0] != null) {
+            return look[0] as String;
+        }
+        if (owner == null || !(look[2] instanceof Array)) {
+            return null;
+        }
+        var working = look[2] as Array;
+        for (var i = 0; i < working.size(); i++) {
+            var id = (owner as Dictionary)[(working[i] as Array)[0]];
+            if (id != null) {
+                return id as String;
+            }
+        }
+        return null;
+    }
+
+    function entryNumber(id as String) as Number {
+        if (id.length() < 2 || !Model.sameString(id.substring(0, 1), "e")) {
+            return 0;
+        }
+        var parsed = (id.substring(1, id.length()) as String).toNumber();
+        return parsed instanceof Number && (parsed as Number) > 0 &&
+            ("e" + (parsed as Number).toString()).equals(id) ? parsed as Number : 0;
+    }
+
+    function maxEntryNumber(session as Dictionary) as Number {
+        var best = session["lastEntry"] instanceof Number ? session["lastEntry"] as Number : 0;
+        var exercises = session["exercises"] as Array;
+        for (var i = 0; i < exercises.size(); i++) {
+            var n = entryNumber((exercises[i] as Dictionary)["entryId"] as String);
+            if (n > best) {
+                best = n;
+            }
+        }
+        return best;
+    }
+
+    // Whether two sessions have the same exercises in the same order.
+    function sameOrder(left as Dictionary, right as Dictionary) as Boolean {
+        var a = left["exercises"] as Array;
+        var b = right["exercises"] as Array;
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (var i = 0; i < a.size(); i++) {
+            if (!Model.sameString((a[i] as Dictionary)["entryId"],
+                    (b[i] as Dictionary)["entryId"])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function hasWatchLoggedWorking(exercise as Dictionary) as Boolean {
+        var slots = exercise["slots"] as Array;
+        for (var i = 0; i < slots.size(); i++) {
+            var done = (slots[i] as Dictionary)["completed"];
+            if (done instanceof Dictionary && (done as Dictionary)["phone"] != true) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether looks still has a usable unknown exercise to add.
+    function hasAddable(looks as Array, owner as Dictionary) as Boolean {
+        for (var i = 0; i < looks.size(); i++) {
+            var look = looks[i] as Array;
+            if (look[0] != null || !(look[1] instanceof Dictionary) ||
+                !(look[2] instanceof Array)) {
+                continue;
+            }
+            var working = look[2] as Array;
+            if (working.size() > 0 && working.size() <= Model.MAX_SETS &&
+                lookEntryId(look, owner) == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Removes exercises the reply lacks (docs/LIVE_WORKOUT_PLAN.md, How step 3 is built). Neither
+    // session nor record is changed. Watch-logged working sets stay as LIVE_GONE with the record
+    // entry kept; open and phone-ticked sets go (void laps). No working set left: the exercise and
+    // any logged warmups go. The last exercise is kept ("notShown", unless an add follows).
+    function remove(session as Dictionary, record as Dictionary, looks as Array,
+                    seen as Dictionary, now as Number) as Dictionary? {
+        var exercises = session["exercises"] as Array;
+        var entries = record["entries"] as Dictionary;
+        var sets = record["sets"] as Dictionary;
+        var owner = ownerMap(sets);
+        var present = {};
+        for (var i = 0; i < looks.size(); i++) {
+            var found = lookEntryId(looks[i] as Array, owner);
+            if (found != null) {
+                present[found] = true;
+            }
+        }
+        // Quick check: nothing missing from the reply.
+        var anyMissing = false;
+        var remaining = 0;
+        for (var i = 0; i < exercises.size(); i++) {
+            var exercise = exercises[i] as Dictionary;
+            var id = exercise["entryId"] as String;
+            if (present.hasKey(id)) {
+                remaining++;
+            } else {
+                anyMissing = true;
+                if (hasWatchLoggedWorking(exercise)) {
+                    remaining++;
+                }
+            }
+        }
+        if (!anyMissing) {
+            return null;
+        }
+        var keysMap = keysByEntry(sets);
+        var nextExercises = null;
+        var nextEntries = null;
+        var nextSets = null;
+        var laps = [];
+        var changed = [];
+        var moves = {};
+        var removedAny = false;
+        var notShown = false;
+        var addable = remaining == 0 ? hasAddable(looks, owner) : false;
+
+        for (var e = 0; e < exercises.size(); e++) {
+            var exercise = exercises[e] as Dictionary;
+            var id = exercise["entryId"] as String;
+            if (present.hasKey(id)) {
+                if (nextExercises != null) {
+                    (nextExercises as Array).add(exercise);
+                }
+                continue;
+            }
+            var entryKeys = keysMap[id] != null ? keysMap[id] as Array : [];
+            if (!hasWatchLoggedWorking(exercise)) {
+                if (remaining == 0) {
+                    // A workout keeps at least one exercise.
+                    remaining = 1;
+                    if (!addable) {
+                        notShown = true;
+                    }
+                    var entry = entries[id] as Array?;
+                    if (entry != null && !LiveLogic.entryGone(entry)) {
+                        if (nextEntries == null) {
+                            nextEntries = SessionLogic.copyDictionary(entries);
+                        }
+                        put(nextEntries, id, [(entry as Array)[0], 0, (entry as Array)[2]]);
+                    }
+                    if (entry != null) {
+                        var curSets = nextSets != null ? nextSets as Dictionary : sets;
+                        var marked = markMissingAdded(exercise, record, curSets, entryKeys);
+                        if (marked != null) {
+                            if (nextSets == null) {
+                                nextSets = SessionLogic.copyDictionary(sets);
+                            }
+                            var addedKeys = (marked as Dictionary).keys();
+                            for (var k = 0; k < addedKeys.size(); k++) {
+                                put(nextSets, addedKeys[k], (marked as Dictionary)[addedKeys[k]]);
+                            }
+                        }
+                    }
+                    if (nextExercises != null) {
+                        (nextExercises as Array).add(exercise);
+                    }
+                    continue;
+                }
+                if (nextExercises == null) {
+                    nextExercises = e == 0 ? [] : exercises.slice(0, e);
+                }
+                voidAllLogged(exercise, id, laps, seen);
+                for (var k = 0; k < entryKeys.size(); k++) {
+                    var row = sets[entryKeys[k]] as Array;
+                    seen.remove(row[0]);
+                }
+                if (entries.hasKey(id)) {
+                    if (nextEntries == null) {
+                        nextEntries = SessionLogic.copyDictionary(entries);
+                    }
+                    (nextEntries as Dictionary).remove(id);
+                }
+                if (entryKeys.size() > 0) {
+                    if (nextSets == null) {
+                        nextSets = SessionLogic.copyDictionary(sets);
+                    }
+                    for (var k = 0; k < entryKeys.size(); k++) {
+                        (nextSets as Dictionary).remove(entryKeys[k]);
+                    }
+                }
+                removedAny = true;
+                changed.add(id);
+                continue;
+            }
+            // Watch-logged working sets stay, marked LIVE_GONE; open and phone-ticked sets go.
+            var entry = entries[id] as Array?;
+            var wasGone = LiveLogic.entryGone(entry);
+            var part = trimRemoved(exercise, record, entryKeys, laps, seen, wasGone);
+            var keptExercise = part[0] as Dictionary;
+            var newRows = part[1] as Dictionary;
+            var entryMoves = part[2] as Dictionary;
+            var dropped = part[3] as Boolean;
+            if (keptExercise != exercise) {
+                if (nextExercises == null) {
+                    nextExercises = e == 0 ? [] : exercises.slice(0, e);
+                }
+                (nextExercises as Array).add(keptExercise);
+                moves[id] = entryMoves;
+                if (dropped) {
+                    changed.add(id);
+                }
+            } else if (nextExercises != null) {
+                (nextExercises as Array).add(exercise);
+            }
+            var curEntries = nextEntries != null ? nextEntries as Dictionary : entries;
+            var canRecord = entry != null ||
+                (Model.validNonblankText(exercise["liftosaurEntryId"], 64) &&
+                curEntries.size() < Model.MAX_ENTRIES);
+            if (canRecord) {
+                var curSets = nextSets != null ? nextSets as Dictionary : sets;
+                if (!LiveLogic.sameRows(curSets, entryKeys, newRows)) {
+                    if (nextSets == null) {
+                        nextSets = SessionLogic.copyDictionary(sets);
+                    }
+                    LiveLogic.replaceRows(nextSets as Dictionary, entryKeys, newRows);
+                }
+                if (!wasGone) {
+                    if (nextEntries == null) {
+                        nextEntries = SessionLogic.copyDictionary(entries);
+                    }
+                    var prompts = entry != null ? (entry as Array)[2] :
+                        (Model.validPrompts(exercise["prompts"]) ? exercise["prompts"] : null);
+                    put(nextEntries, id, [
+                        entry != null ? (entry as Array)[0] : exercise["liftosaurEntryId"],
+                        0, prompts]);
+                }
+            }
+        }
+        if (nextExercises == null && nextSets == null && nextEntries == null && !notShown) {
+            return null;
+        }
+        var nextSession = session;
+        if (nextExercises != null) {
+            nextSession = SessionLogic.copyDictionary(session);
+            nextSession["exercises"] = nextExercises;
+            if (removedAny) {
+                nextSession["lastEntry"] = maxEntryNumber(session);
+            }
+            movePointers(nextSession, moves);
+        }
+        var nextRecord = record;
+        if (nextSets != null || nextEntries != null) {
+            nextRecord = SessionLogic.copyDictionary(record);
+            if (nextSets != null) {
+                nextRecord["sets"] = nextSets;
+            }
+            if (nextEntries != null) {
+                nextRecord["entries"] = nextEntries;
+            }
+        }
+        return {"session" => nextSession, "record" => nextRecord, "laps" => laps,
+            "changed" => changed, "notShown" => notShown};
+    }
+
+    function voidAllLogged(exercise as Dictionary, id as String, laps as Array,
+                           seen as Dictionary) as Void {
+        var slots = exercise["slots"] as Array;
+        var warmups = exercise["warmupSlots"] instanceof Array ?
+            exercise["warmupSlots"] as Array : [];
+        for (var i = 0; i < slots.size() + warmups.size(); i++) {
+            var warmup = i >= slots.size();
+            var number = warmup ? Model.WARMUP_BASE + i - slots.size() : i;
+            var slot = (warmup ? warmups[i - slots.size()] : slots[i]) as Dictionary;
+            if (slot["completed"] instanceof Dictionary) {
+                var lap = SessionLogic.lapPayload(exercise, number);
+                if (lap != null) {
+                    var voidLap = lap as Dictionary;
+                    voidLap["void"] = 1;
+                    laps.add([id, voidLap]);
+                }
+            }
+            if (slot["sid"] != null) {
+                seen.remove(slot["sid"]);
+            }
+        }
+    }
+
+    // Marks any watch-added working set (rowless or LIVE_NEW) on a refused-removal last exercise
+    // as LIVE_GONE (with {"new" => true} so it becomes LIVE_NEW if the exercise comes back).
+    function markMissingAdded(exercise as Dictionary, record as Dictionary, sets as Dictionary,
+                              entryKeys as Array) as Dictionary? {
+        var id = exercise["entryId"] as String;
+        var byId = {};
+        for (var k = 0; k < entryKeys.size(); k++) {
+            var row = sets[entryKeys[k]] as Array;
+            byId[row[0]] = row;
+        }
+        var slots = exercise["slots"] as Array;
+        var changed = null;
+        for (var i = 0; i < slots.size(); i++) {
+            var slot = slots[i] as Dictionary;
+            var key = LiveLogic.slotKey(id, i);
+            var sid = slot["sid"];
+            var row = sid != null ? byId[sid] : sets[key];
+            if (row == null || Model.sameString((row as Array)[1], Liftosaur.LIVE_NEW)) {
+                var setId = sid != null ? sid : (row != null ? (row as Array)[0] :
+                    LiveLogic.setId(record, key));
+                if (changed == null) {
+                    changed = {};
+                }
+                put(changed, key, [setId, Liftosaur.LIVE_GONE, {"new" => true}]);
+            }
+        }
+        return changed;
+    }
+
+    // Trims a removed exercise that still has watch-logged working sets. Returns
+    // [exercise (same when unchanged), new record rows, slot moves, dropped].
+    function trimRemoved(exercise as Dictionary, record as Dictionary, entryKeys as Array,
+                         laps as Array, seen as Dictionary, wasGone as Boolean) as Array {
+        var sets = record["sets"] as Dictionary;
+        var byId = {};
+        for (var k = 0; k < entryKeys.size(); k++) {
+            var row = sets[entryKeys[k]] as Array;
+            byId[row[0]] = row;
+        }
+        var ctx = {"exercise" => exercise, "record" => record, "byId" => byId,
+            "laps" => laps, "seen" => seen, "wasGone" => wasGone, "rows" => {},
+            "moves" => {}, "dropped" => false};
+        var working = trimRemovedWorking(ctx);
+        var warmups = trimRemovedWarmups(ctx);
+        var slots = exercise["slots"] as Array;
+        var warmupSlots = exercise["warmupSlots"] instanceof Array ?
+            exercise["warmupSlots"] as Array : [];
+        var keptSlots = working[0] as Array;
+        var keptWarmups = warmups[0] as Array;
+        if (ctx["dropped"] != true && sameSlots(slots, keptSlots) &&
+            sameSlots(warmupSlots, keptWarmups) &&
+            exercise["plannedSetCount"] == keptSlots.size()) {
+            return [exercise, ctx["rows"], ctx["moves"], false];
+        }
+        var next = SessionLogic.copyDictionary(exercise);
+        next["slots"] = keptSlots;
+        next["plannedSetCount"] = keptSlots.size();
+        if (exercise["planTargets"] instanceof Array &&
+            (exercise["planTargets"] as Array).size() > 0) {
+            next["planTargets"] = working[1];
+        }
+        next["warmupSlots"] = keptWarmups;
+        next["warmups"] = warmups[1];
+        next.remove("askLoad");
+        next.remove("askReps");
+        return [next, ctx["rows"], ctx["moves"], ctx["dropped"]];
+    }
+
+    function trimRemovedWorking(ctx as Dictionary) as Array {
+        var exercise = ctx["exercise"] as Dictionary;
+        var record = ctx["record"] as Dictionary;
+        var id = exercise["entryId"] as String;
+        var sets = record["sets"] as Dictionary;
+        var byId = ctx["byId"] as Dictionary;
+        var slots = exercise["slots"] as Array;
+        var oldTargets = exercise["planTargets"] instanceof Array ?
+            exercise["planTargets"] as Array : [];
+        var keptSlots = [];
+        var keptTargets = [];
+        for (var i = 0; i < slots.size(); i++) {
+            var slot = slots[i] as Dictionary;
+            var done = slot["completed"];
+            var sid = slot["sid"];
+            if (sid == null) {
+                var existing = sets[LiveLogic.slotKey(id, i)];
+                sid = existing != null ? (existing as Array)[0] :
+                    LiveLogic.setId(record, LiveLogic.slotKey(id, i));
+            }
+            var prev = byId[sid] as Array?;
+            var added = prev == null ?
+                !(exercise["liftosaurPlannedSetCount"] instanceof Number &&
+                    i < (exercise["liftosaurPlannedSetCount"] as Number)) :
+                Model.sameString((prev as Array)[1], Liftosaur.LIVE_NEW) ||
+                LiveLogic.wasNew(prev);
+            var watchDone = done instanceof Dictionary && (done as Dictionary)["phone"] != true;
+            if (watchDone || (ctx["wasGone"] == true && done == null && added)) {
+                var number = keptSlots.size();
+                if ((watchDone && (done as Dictionary)["slot"] != number) || slot["sid"] == null) {
+                    var copy = SessionLogic.copyDictionary(slot);
+                    if (watchDone && (done as Dictionary)["slot"] != number) {
+                        var doneCopy = SessionLogic.copyDictionary(done as Dictionary);
+                        doneCopy["slot"] = number;
+                        copy["completed"] = doneCopy;
+                    }
+                    copy["sid"] = sid;
+                    slot = copy;
+                }
+                keptSlots.add(slot);
+                if (oldTargets.size() > 0) {
+                    keptTargets.add(oldTargets[i < oldTargets.size() ? i : oldTargets.size() - 1]);
+                }
+                var made = added ? [sid, Liftosaur.LIVE_GONE, {"new" => true}] :
+                    [sid, Liftosaur.LIVE_GONE];
+                put(ctx["rows"], LiveLogic.slotKey(id, number),
+                    prev != null && LiveLogic.sameRow(prev as Array, made) ? prev : made);
+                put(ctx["moves"], i, number);
+            } else {
+                dropRemovedSlot(ctx, exercise, id, i, done, sid);
+            }
+        }
+        return [keptSlots, keptTargets];
+    }
+
+    function trimRemovedWarmups(ctx as Dictionary) as Array {
+        var exercise = ctx["exercise"] as Dictionary;
+        var id = exercise["entryId"] as String;
+        var sets = (ctx["record"] as Dictionary)["sets"] as Dictionary;
+        var byId = ctx["byId"] as Dictionary;
+        var warmupSlots = exercise["warmupSlots"] instanceof Array ?
+            exercise["warmupSlots"] as Array : [];
+        var oldWarmups = exercise["warmups"] instanceof Array ?
+            exercise["warmups"] as Array : [];
+        var keptWarmups = [];
+        var keptWarmupTargets = [];
+        for (var w = 0; w < warmupSlots.size(); w++) {
+            var oldNum = Model.WARMUP_BASE + w;
+            var slot = warmupSlots[w] as Dictionary;
+            var done = slot["completed"];
+            var sid = slot["sid"];
+            if (sid == null) {
+                var existing = sets[LiveLogic.slotKey(id, oldNum)];
+                if (existing != null) {
+                    sid = (existing as Array)[0];
+                }
+            }
+            if (done instanceof Dictionary && (done as Dictionary)["phone"] != true) {
+                var number = Model.WARMUP_BASE + keptWarmups.size();
+                if ((done as Dictionary)["slot"] != number || (sid != null && slot["sid"] == null)) {
+                    var copy = SessionLogic.copyDictionary(slot);
+                    if ((done as Dictionary)["slot"] != number) {
+                        var doneCopy = SessionLogic.copyDictionary(done as Dictionary);
+                        doneCopy["slot"] = number;
+                        copy["completed"] = doneCopy;
+                    }
+                    if (sid != null) {
+                        copy["sid"] = sid;
+                    }
+                    slot = copy;
+                }
+                keptWarmups.add(slot);
+                if (w < oldWarmups.size()) {
+                    keptWarmupTargets.add(oldWarmups[w]);
+                }
+                if (sid != null) {
+                    var made = [sid, Liftosaur.LIVE_GONE];
+                    var prev = byId[sid];
+                    put(ctx["rows"], LiveLogic.slotKey(id, number),
+                        prev != null && LiveLogic.sameRow(prev as Array, made) ? prev : made);
+                }
+                put(ctx["moves"], oldNum, number);
+            } else {
+                dropRemovedSlot(ctx, exercise, id, oldNum, done, sid);
+            }
+        }
+        return [keptWarmups, keptWarmupTargets];
+    }
+
+    function dropRemovedSlot(ctx as Dictionary, exercise as Dictionary, id as String,
+                             slotNum as Number, done as Object?, sid as Object?) as Void {
+        ctx["dropped"] = true;
+        if (done instanceof Dictionary) {
+            var lap = SessionLogic.lapPayload(exercise, slotNum);
+            if (lap != null) {
+                var voidLap = lap as Dictionary;
+                voidLap["void"] = 1;
+                (ctx["laps"] as Array).add([id, voidLap]);
+            }
+        }
+        put(ctx["moves"], slotNum, -1);
+        if (sid != null) {
+            (ctx["seen"] as Dictionary).remove(sid);
+        }
+    }
+
+    // Adds one unknown exercise from looks into session and record, without changing either.
+    // cache holds the watch's last-performance cache (loaded in its own callback), or null.
+    function add(session as Dictionary, record as Dictionary, look as Array,
+                 seen as Dictionary, now as Number, cache as Dictionary?,
+                 config as Dictionary?) as Dictionary? {
+        if (look[0] != null || look[2] == null || look[1] == false) {
+            return null;
+        }
+        if (look[1] == null) {
+            return {"session" => session, "record" => record, "laps" => [],
+                "changed" => [], "notShown" => true};
+        }
+        var sets = record["sets"] as Dictionary;
+        var working = look[2] as Array;
+        var owner = ownerMap(sets);
+        if (lookEntryId(look, owner) != null) {
+            return null;
+        }
+        var exercises = session["exercises"] as Array;
+        var known = record["entries"] as Dictionary;
+        var total = 0;
+        for (var i = 0; i < exercises.size(); i++) {
+            total += ((exercises[i] as Dictionary)["slots"] as Array).size();
+        }
+        if (exercises.size() >= Model.MAX_ENTRIES || known.size() >= Model.MAX_ENTRIES ||
+            working.size() == 0 || working.size() > Model.MAX_SETS ||
+            total + working.size() > Model.MAX_SETS_PER_WORKOUT) {
+            return {"session" => session, "record" => record, "laps" => [],
+                "changed" => [], "notShown" => true};
+        }
+        var n = maxEntryNumber(session) + 1;
+        var entryId = "e" + n.toString();
+        while (SessionLogic.exerciseIndex(session, entryId) >= 0 || known.hasKey(entryId)) {
+            n++;
+            entryId = "e" + n.toString();
+        }
+        var entry = look[1] as Dictionary;
+        var exercise = Catalog.sessionExercise(entry, cache, config);
+        exercise["entryId"] = entryId;
+        var type = exercise["loadType"] as String;
+        var initialSeq = session["nextSetSequence"] instanceof Number ?
+            session["nextSetSequence"] as Number : 1;
+        var sequence = initialSeq;
+        var started = session["startedAt"] as Number;
+        var at = now < started ? started : now;
+        var notShown = false;
+        var laps = [];
+        var newRows = {};
+
+        var slots = exercise["slots"] as Array;
+        for (var i = 0; i < working.size(); i++) {
+            var next = working[i] as Array;
+            var slot = slots[i] as Dictionary;
+            var sid = next[0] as String;
+            slot["sid"] = sid;
+            var applied = applyAddedSet(exercise, slot, i, next, at, sequence, seen, laps);
+            sequence = applied[0] as Number;
+            notShown = notShown || applied[2] == true;
+            newRows[LiveLogic.slotKey(entryId, i)] = [sid, applied[1], next[3]];
+        }
+
+        // Align warmups 1-to-1 with warmupSlots so re-merging the same reply stays idempotent.
+        var rawWarmups = look[3] as Array;
+        var entryWarmups = entry["warmups"] as Array;
+        var firstTarget = (exercise["planTargets"] as Array)[0] as Dictionary;
+        var warmupSlots = [];
+        var warmupTargets = [];
+        for (var w = 0; w < rawWarmups.size() && w < entryWarmups.size() &&
+                warmupSlots.size() < Model.MAX_WARMUP_SLOTS; w++) {
+            var target = entryWarmups[w] as Dictionary;
+            var made = Catalog.warmupSlotsFor(type, [target], firstTarget);
+            if (made.size() == 0) {
+                continue;
+            }
+            var slot = made[0] as Dictionary;
+            var next = rawWarmups[w] as Array;
+            var sid = next[0] as String;
+            var number = Model.WARMUP_BASE + warmupSlots.size();
+            slot["sid"] = sid;
+            var applied = applyAddedSet(exercise, slot, number, next, at, sequence, seen, laps);
+            sequence = applied[0] as Number;
+            notShown = notShown || applied[2] == true;
+            warmupSlots.add(slot);
+            warmupTargets.add(SessionLogic.copyDictionary(target));
+            newRows[LiveLogic.slotKey(entryId, number)] = [sid, applied[1], next[3]];
+        }
+        exercise["warmupSlots"] = warmupSlots;
+        exercise["warmups"] = warmupTargets;
+        if (exercise["askLoad"] == true && hasWeight(slots)) {
+            exercise.remove("askLoad");
+        }
+        if (exercise["askReps"] == true && SessionLogic.nextSlot(exercise) < 0) {
+            exercise.remove("askReps");
+        }
+
+        var nextExercises = exercises.slice(0, null);
+        nextExercises.add(exercise);
+        var nextSession = SessionLogic.copyDictionary(session);
+        nextSession["exercises"] = nextExercises;
+        nextSession["lastEntry"] = n;
+        if (sequence != initialSeq) {
+            nextSession["nextSetSequence"] = sequence;
+        }
+        var nextEntries = SessionLogic.copyDictionary(known);
+        nextEntries[entryId] = [entry["liftosaurEntryId"], working.size(), entry["prompts"]];
+        var nextSets = SessionLogic.copyDictionary(sets);
+        var keys = newRows.keys();
+        for (var i = 0; i < keys.size(); i++) {
+            nextSets[keys[i]] = newRows[keys[i]];
+        }
+        var nextRecord = SessionLogic.copyDictionary(record);
+        nextRecord["entries"] = nextEntries;
+        nextRecord["sets"] = nextSets;
+        return {"session" => nextSession, "record" => nextRecord, "laps" => laps,
+            "changed" => [entryId], "notShown" => notShown};
+    }
+
+    // Applies an already-ticked value or typed load to a newly created slot.
+    // Returns [nextSequence, stored text or null, unreadable].
+    function applyAddedSet(exercise as Dictionary, slot as Dictionary, number as Number,
+                           next as Array, at as Number, sequence as Number,
+                           seen as Dictionary, laps as Array) as Array {
+        var type = exercise["loadType"] as String;
+        var loaded = type.equals("weight") || type.equals("assistance");
+        var sid = next[0] as String;
+        var theirs = next[1] as String;
+        if (theirs.length() == 0) {
+            if (loaded && next[2] != null) {
+                put(slot["draft"], "load100", next[2]);
+            }
+            return [sequence, null, false];
+        }
+        var server = LiveLogic.split(theirs, "|");
+        if (!loaded && server.size() > 1) {
+            server[1] = "0";
+            theirs = joined(server);
+        }
+        if (!representable(server, type)) {
+            return [sequence, null, true];
+        }
+        var done = {"slot" => number, "sequence" => sequence, "completedAt" => at,
+            "updatedAt" => at, "phone" => true};
+        setValues(done, type, server);
+        slot["completed"] = done;
+        applyDraft(exercise, slot);
+        var stored = fullText(exercise, done, number >= Model.WARMUP_BASE);
+        seen[sid] = theirs;
+        var lap = SessionLogic.lapPayload(exercise, number);
+        if (lap != null) {
+            laps.add([exercise["entryId"], lap]);
+        }
+        return [sequence + 1, stored, false];
+    }
+
+    // Puts session's exercises in the reply's order (keeping watch-only exercises behind the one
+    // they followed) and takes over superset labels. Neither input is changed; null when unchanged.
+    function reorder(session as Dictionary, record as Dictionary, looks as Array) as Dictionary? {
+        var exercises = session["exercises"] as Array;
+        var byId = {};
+        for (var i = 0; i < exercises.size(); i++) {
+            var exercise = exercises[i] as Dictionary;
+            byId[exercise["entryId"]] = exercise;
+        }
+        var owner = null;
+        for (var i = 0; i < looks.size(); i++) {
+            if ((looks[i] as Array)[0] == null) {
+                owner = ownerMap(record["sets"] as Dictionary);
+                break;
+            }
+        }
+        var serverOrder = [];
+        var lookById = {};
+        for (var i = 0; i < looks.size(); i++) {
+            var look = looks[i] as Array;
+            var id = lookEntryId(look, owner);
+            if (id != null && byId.hasKey(id) && !lookById.hasKey(id)) {
+                serverOrder.add(id);
+                lookById[id] = look;
+            }
+        }
+        var front = [];
+        var after = {};
+        var anchor = null;
+        for (var i = 0; i < exercises.size(); i++) {
+            var id = (exercises[i] as Dictionary)["entryId"] as String;
+            if (lookById.hasKey(id)) {
+                anchor = id;
+            } else if (anchor == null) {
+                front.add(id);
+            } else {
+                var group = after[anchor];
+                if (group == null) {
+                    group = [];
+                    after[anchor] = group;
+                }
+                (group as Array).add(id);
+            }
+        }
+        var order = [];
+        order.addAll(front);
+        for (var i = 0; i < serverOrder.size(); i++) {
+            var id = serverOrder[i] as String;
+            order.add(id);
+            var trailing = after[id];
+            if (trailing != null) {
+                order.addAll(trailing as Array);
+            }
+        }
+        var orderChanged = false;
+        var supersetChanged = false;
+        var ordered = [];
+        var changed = [];
+        for (var i = 0; i < order.size(); i++) {
+            var id = order[i] as String;
+            var exercise = byId[id] as Dictionary;
+            if (!Model.sameString((exercises[i] as Dictionary)["entryId"], id)) {
+                orderChanged = true;
+            }
+            var look = lookById[id] as Array?;
+            if (look != null && look[1] instanceof Dictionary) {
+                var nextSuperset = (look[1] as Dictionary)["superset"];
+                var curSuperset = exercise["superset"];
+                var same = curSuperset == null ? nextSuperset == null :
+                    Model.sameString(curSuperset, nextSuperset);
+                if (!same) {
+                    exercise = SessionLogic.copyDictionary(exercise);
+                    exercise["superset"] = nextSuperset;
+                    supersetChanged = true;
+                    changed.add(id);
+                }
+            }
+            ordered.add(exercise);
+        }
+        if (!orderChanged && !supersetChanged) {
+            return null;
+        }
+        var nextSession = SessionLogic.copyDictionary(session);
+        nextSession["exercises"] = ordered;
+        return {"session" => nextSession, "record" => record, "laps" => [],
+            "changed" => changed, "notShown" => false};
     }
 }

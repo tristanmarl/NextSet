@@ -53,3 +53,58 @@ test("a timed set: the watch holds no weight for it", () => {
   // Any other set's weight still counts.
   expect(compareOpen(workout(set(5, "20kg")), { day: 1, sets: [[[100, 5, "30kg", null], [0, 5, null, null]]] }, [])).toContain("set 1");
 });
+
+test("with ids: exercises are matched by id after reorder, add and remove", () => {
+  const two = {
+    dayData: { dayInWeek: 1 },
+    entries: [
+      { entryId: "bench", warmupSets: [], sets: [set(8, "40kg")] },
+      { entryId: "squat", warmupSets: [set(5, "30kg")], sets: [set(5, "60kg", 8), set()] },
+    ],
+  };
+  const onWatch: Logged = {
+    day: 1,
+    ids: ["bench", "squat"],
+    sets: [[[0, 8, "40kg", null]], [[100, 5, "30kg", null], [0, 5, "60kg", 8]]],
+    counts: [[0, 1], [1, 2]],
+  };
+  expect(compareOpen(two, onWatch, [])).toBeNull();
+  expect(compareAll(two, onWatch)).toBeNull();
+
+  // Wrong order: shows matches by id, agrees catches the order difference.
+  const wrongOrder: Logged = {
+    day: 1,
+    ids: ["squat", "bench"],
+    sets: [onWatch.sets[1], onWatch.sets[0]],
+    counts: [onWatch.counts![1], onWatch.counts![0]],
+  };
+  expect(compareOpen(two, wrongOrder, [])).toBeNull();
+  expect(compareAll(two, wrongOrder)).toContain("exercise order");
+
+  // Exercise only Liftosaur has: agrees fails; shows passes while its sets are open.
+  const extraInLift = {
+    ...two,
+    entries: [...two.entries, { entryId: "curl", warmupSets: [], sets: [set()] }],
+  };
+  expect(compareOpen(extraInLift, onWatch, [])).toBeNull();
+  expect(compareAll(extraInLift, onWatch)).toContain("curl");
+
+  // Exercise only the watch has with logged working sets (removed on phone): not a difference.
+  const keptRemoved: Logged = {
+    day: 1,
+    ids: ["bench", "removed", "squat"],
+    sets: [onWatch.sets[0], [[0, 6, "0kg", null]], onWatch.sets[1]],
+    counts: [onWatch.counts![0], [0, 1], onWatch.counts![1]],
+  };
+  expect(compareOpen(two, keptRemoved, [])).toBeNull();
+  expect(compareAll(two, keptRemoved)).toBeNull();
+
+  // Exercise only the watch has with no logged working sets: agrees fails.
+  const unremovedEmpty: Logged = {
+    day: 1,
+    ids: ["bench", "removed", "squat"],
+    sets: [onWatch.sets[0], [], onWatch.sets[1]],
+    counts: [onWatch.counts![0], [0, 2], onWatch.counts![1]],
+  };
+  expect(compareAll(two, unremovedEmpty)).toContain("removed");
+});

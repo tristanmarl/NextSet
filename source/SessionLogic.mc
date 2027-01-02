@@ -246,6 +246,11 @@ module SessionLogic {
         return slot < Model.WARMUP_BASE && exercise["askLoad"] == true;
     }
 
+    // Twin of needsLoad for an exercise whose plan has no reps (askReps).
+    function needsReps(exercise as Dictionary, slot as Number) as Boolean {
+        return slot < Model.WARMUP_BASE && exercise["askReps"] == true;
+    }
+
     function validActual(exercise as Dictionary, actual as Dictionary) as Boolean {
         var type = exercise["loadType"];
         if (Model.sameString(type, "weight") || Model.sameString(type, "assistance")) {
@@ -281,7 +286,8 @@ module SessionLogic {
         var exercises = session["exercises"] as Array;
         var exercise = exercises[index] as Dictionary;
         var existing = Model.slotAt(exercise, slotIndex);
-        if (exercise["closedEarly"] || existing == null || needsLoad(exercise, slotIndex) ||
+        if (exercise["closedEarly"] || existing == null ||
+            needsLoad(exercise, slotIndex) || needsReps(exercise, slotIndex) ||
             (existing as Dictionary)["completed"] != null || !validActual(exercise, actual)) {
             return null;
         }
@@ -362,6 +368,28 @@ module SessionLogic {
             draft["load100"] = load100;
             // A carried weight is not the lifter's own for that set.
             draft.remove("ownLoad");
+            following["draft"] = draft;
+            slots[i] = following;
+        }
+    }
+
+    function updateFollowingReps(exercise as Dictionary, slotIndex as Number,
+                                 reps as Number) as Void {
+        var slots = exercise["slots"] as Array;
+        var targets = exercise["planTargets"];
+        for (var i = slotIndex + 1; i < slots.size(); i++) {
+            if (slots[i]["completed"] != null) {
+                continue;
+            }
+            if (targets instanceof Array && i < (targets as Array).size() &&
+                (targets as Array)[i]["reps"] != null) {
+                continue;
+            }
+            var following = copyDictionary(slots[i] as Dictionary);
+            var draft = copyDictionary(following["draft"] as Dictionary);
+            draft["reps"] = reps;
+            // Carried from the first entered reps, not the lifter's own for that set.
+            draft.remove("ownReps");
             following["draft"] = draft;
             slots[i] = following;
         }
@@ -451,6 +479,13 @@ module SessionLogic {
             // Entered (0 included: "no added weight").
             changedExercise.remove("askLoad");
             updateFollowingLoads(changedExercise, slotIndex, value);
+        }
+        if (Model.sameString(field, "reps") && slotIndex < Model.WARMUP_BASE) {
+            var askedReps = changedExercise["askReps"] == true;
+            changedExercise.remove("askReps");
+            if (askedReps) {
+                updateFollowingReps(changedExercise, slotIndex, value);
+            }
         }
         if (Model.sameString(type, "timed") && Model.sameString(field, "durationSec")) {
             draft["measuredSec"] = 0;

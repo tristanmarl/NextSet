@@ -137,8 +137,9 @@ module Model {
             return set["load100"] == null && set["reps"] == 1 &&
                 inRange(set["durationSec"], 1, MAX_DURATION_SEC, false);
         }
-        if (set["durationSec"] != null || !inRange(set["reps"], 1, MAX_REPS, false) ||
-            (set["minReps"] != null && !(inRange(set["minReps"], 1, MAX_REPS, false) &&
+        if (set["durationSec"] != null || !inRange(set["reps"], 1, MAX_REPS, true) ||
+            (set["minReps"] != null && !(set["reps"] instanceof Number &&
+                inRange(set["minReps"], 1, MAX_REPS, false) &&
                 (set["minReps"] as Number) < (set["reps"] as Number)))) {
             return false;
         }
@@ -252,7 +253,7 @@ module Model {
             return "set is not an object";
         }
         var item = set as Dictionary;
-        var reps = item["reps"] instanceof Number ? item["reps"] : item["minReps"];
+        var rawReps = item["reps"];
         var timer = item["setTimer"];
         if (!validNonblankText(item["setId"], 64)) {
             return "set has no id";
@@ -260,8 +261,12 @@ module Model {
         if (!(item["isWarmup"] == null || item["isWarmup"] instanceof Boolean)) {
             return "bad isWarmup";
         }
-        if (!inRange(reps, 1, MAX_REPS, false)) {
-            return reps == null ? "set has no reps" : "reps out of range";
+        if (rawReps != null && !(rawReps instanceof Number)) {
+            return "reps out of range";
+        }
+        var reps = rawReps instanceof Number ? rawReps : item["minReps"];
+        if (!inRange(reps, 1, MAX_REPS, true)) {
+            return "reps out of range";
         }
         if (planLoad100(item["weight"]) == null) {
             return "bad weight";
@@ -412,6 +417,64 @@ module Model {
         return liftosaurWorkoutProblem(reply) == null;
     }
 
+    // An open workout from Liftosaur for live/upload mapping: like validLiftosaurWorkout without
+    // the watch's own exercise and set caps, because the phone can add exercises beyond them.
+    function validLiveWorkout(reply as Object?) as Boolean {
+        if (!(reply instanceof Dictionary)) {
+            return false;
+        }
+        var envelope = reply as Dictionary;
+        var data = envelope["data"] instanceof Dictionary ? envelope["data"] as Dictionary : envelope;
+        var workout = data["workout"] instanceof Dictionary ? data["workout"] : data;
+        if (!(workout instanceof Dictionary)) {
+            return false;
+        }
+        var item = workout as Dictionary;
+        var day = item["dayData"];
+        var entries = item["entries"];
+        if (!validProgramId(item["programId"]) || !(day instanceof Dictionary) ||
+            !inRange((day as Dictionary)["week"], 1, 1000, false) ||
+            !inRange((day as Dictionary)["dayInWeek"], 1, 1000, false) ||
+            !validNonblankText(item["dayName"], MAX_DAY_NAME_BYTES) ||
+            !(entries instanceof Array)) {
+            return false;
+        }
+        var setIds = {};
+        var values = entries as Array;
+        for (var i = 0; i < values.size(); i++) {
+            if (!(values[i] instanceof Dictionary)) {
+                return false;
+            }
+            var entry = values[i] as Dictionary;
+            var sets = entry["sets"];
+            var warmups = entry["warmupSets"];
+            if (!validNonblankText(entry["entryId"], 64) ||
+                !validNonblankText(entry["name"], 64) ||
+                !(sets instanceof Array) ||
+                (warmups != null && !(warmups instanceof Array))) {
+                return false;
+            }
+            var lists = [sets, warmups];
+            for (var a = 0; a < lists.size(); a++) {
+                if (!(lists[a] instanceof Array)) {
+                    continue;
+                }
+                var rows = lists[a] as Array;
+                for (var s = 0; s < rows.size(); s++) {
+                    if (liftosaurSetProblem(rows[s]) != null) {
+                        return false;
+                    }
+                    var setId = (rows[s] as Dictionary)["setId"] as String;
+                    if (setIds.hasKey(setId)) {
+                        return false;
+                    }
+                    setIds[setId] = true;
+                }
+            }
+        }
+        return true;
+    }
+
     function validTemplate(template as Object?) as Boolean {
         if (!(template instanceof Dictionary)) {
             return false;
@@ -445,6 +508,7 @@ module Model {
                 !validText(item["superset"], 24, true) ||
                 !(item["unilateral"] instanceof Boolean) ||
                 (item["askLoad"] != null && !(item["askLoad"] instanceof Boolean)) ||
+                (item["askReps"] != null && !(item["askReps"] instanceof Boolean)) ||
                 kind < 0 ||
                 !(kind == KIND_WEIGHT ? validUnit(item["unit"]) &&
                     inRange(item["increment100"], 25, 10000, false) &&
@@ -858,6 +922,10 @@ module Model {
             !inRange(record["lastCheckpointAt"], 0, 2147483647, false)) {
             return false;
         }
+        if (record["lastEntry"] != null &&
+            !inRange(record["lastEntry"], 1, 2147483647, false)) {
+            return false;
+        }
         var hasProgramId = record["programId"] != null;
         var hasWeek = record["week"] != null;
         var hasDay = record["dayInWeek"] != null;
@@ -907,6 +975,7 @@ module Model {
                 !validText(item["superset"], 24, true) ||
                 (item["unilateral"] != null && !(item["unilateral"] instanceof Boolean)) ||
                 (item["askLoad"] != null && !(item["askLoad"] instanceof Boolean)) ||
+                (item["askReps"] != null && !(item["askReps"] instanceof Boolean)) ||
                 !inRange(planned, 1, MAX_SETS, false) ||
                 !(slots instanceof Array) || (slots as Array).size() != planned ||
                 !(item["closedEarly"] instanceof Boolean) ||

@@ -300,4 +300,22 @@ module EditorTests {
         var ok = WorkoutTests.check(logger, percent == 81.5 && plain == 0, "no grid without kg or lb");
         return WorkoutTests.check(logger, huge == 1107, "a weight above the set limit is not cut") && ok;
     }
+
+    // Overview selection follows entryId across reorders/inserts, and takes the replacement when gone.
+    (:test)
+    function testOverviewSelectionTracksEntryId(logger as Test.Logger) as Boolean {
+        var list = [{"entryId" => "e1"}, {"entryId" => "e2"}, {"entryId" => "e3"}];
+        var moved = [{"entryId" => "e3"}, {"entryId" => "e1"}, {"entryId" => "e2"}];
+        var inserted = [{"entryId" => "e4"}, {"entryId" => "e1"}, {"entryId" => "e2"}, {"entryId" => "e3"}];
+        var removedMid = [{"entryId" => "e1"}, {"entryId" => "e3"}];
+        var removedLast = [{"entryId" => "e1"}, {"entryId" => "e2"}];
+        Test.assertEqual(2, UiFormat.selectedIndex(moved, "e2", 1));
+        Test.assertEqual(2, UiFormat.selectedIndex(inserted, "e2", 1));
+        // e2 removed at index 1: e3 took its place at index 1.
+        Test.assertEqual(1, UiFormat.selectedIndex(removedMid, "e2", 1));
+        // e3 removed at index 2 (last): clamps to new last index 1.
+        Test.assertEqual(1, UiFormat.selectedIndex(removedLast, "e3", 2));
+        Test.assertEqual(0, UiFormat.selectedIndex([], "e1", 0));
+        return true;
+    }
 }

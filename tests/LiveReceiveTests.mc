@@ -1,6 +1,7 @@
 import Toybox.Lang;
 import Toybox.System;
 import Toybox.Test;
+import Toybox.Time;
 
 // Setting "Send and receive": LiveLink's looks and LiveReceive's steps, with the fake transport.
 module LiveReceiveTests {
@@ -263,6 +264,26 @@ module LiveReceiveTests {
         return true;
     }
 
+    // A look after a key (e.g. BACK to the Overview) waits out AFTER_KEY_MS before asking, so the
+    // reply is not fetched only to be dropped under the thumb.
+    (:test)
+    function testLookWaitsAfterKey(logger as Test.Logger) as Boolean {
+        var day = opened(2);
+        // Past LOOK_SOON_MS (10 s), and a key was just pressed.
+        var at = System.getTimer() + 10100;
+        getApp().keyAt = at;
+        day.sync().fakeOverview(true);
+        day.sync().live().lookSoon();
+        day.sync().runDue(at);
+        Test.assert(day.asks(null));
+        var due = day.sync().liveDue();
+        Test.assert(due != null && (due as Number) - at >= LiveLogic.AFTER_KEY_MS);
+        day.sync().runDue(due as Number);
+        Test.assert(day.asks(Liftosaur.REQ_LIVE_LOOK));
+        getApp().keyAt = null;
+        return true;
+    }
+
     // The reply to a sent set is used, and does not count as having shown that set.
     (:test)
     function testSentReply(logger as Test.Logger) as Boolean {
@@ -367,6 +388,167 @@ module LiveReceiveTests {
         var before = {"sets" => {"e|0" => ["a", null], "e|1" => ["b", null], "e|2" => ["c", null]}};
         var after = {"sets" => {"e|0" => ["b", null], "e|1" => ["a", null]}};
         Test.assertEqual("[e|1, e|0]", LiveLogic.moveKeys(["e|0", "e|1", "e|2"], before, after).toString());
+        return true;
+    }
+
+    // ---- Step 3: LiveReceive stages for add (with cache step), remove, reorder, restart ----
+
+    function curlApiEntry(id as String, name as String) as Dictionary {
+        var s = LiveMergeTests.set(id + "-0", null, 1);
+        s["reps"] = null;
+        return {"entryId" => id, "exerciseId" => name, "name" => name,
+            "equipment" => "dumbbell", "superset" => null, "promptedVars" => [],
+            "warmupSets" => [], "sets" => [s]};
+    }
+
+    // Adds two exercises (one with "last" cache, one without), reorders them before the existing
+    // one, and shows "Changed on phone" over the Overview.
+    (:test)
+    function testAddWithLastCacheAndOrder(logger as Test.Logger) as Boolean {
+        var day = opened(2);
+        var curlId = Catalog.liftExerciseId("Bicep Curl-Bicep Curl", "dumbbell");
+        Test.assert(day.store.commitPair("last", {
+            curlId => {"exerciseId" => curlId, "loadType" => "weight", "unit" => "kg",
+                "sourceSessionId" => "session-0", "sourceSessionSeq" => 1,
+                "sourceEndedAt" => day.now - 100, "sets" => [[0, 1500, 12, null]]}
+        }));
+        var reply = workout(day, 0);
+        var w = (reply["data"] as Dictionary)["workout"] as Dictionary;
+        var entries = w["entries"] as Array;
+        var existing = entries[0];
+        var curl = curlApiEntry("curl", "Bicep Curl");
+        var press = curlApiEntry("press", "Leg Press");
+        w["entries"] = [curl, existing, press];
+        look(day);
+        answer(day, 200, reply);
+        var exercises = (day.controller.session() as Dictionary)["exercises"] as Array;
+        Test.assertEqual(3, exercises.size());
+        Test.assertEqual("Bicep Curl", (exercises[0] as Dictionary)["name"]);
+        Test.assertEqual("Row", (exercises[1] as Dictionary)["name"]);
+        Test.assertEqual("Leg Press", (exercises[2] as Dictionary)["name"]);
+        // Bicep Curl prefilled from watch's own "last" cache.
+        var curlDraft = (((exercises[0] as Dictionary)["slots"] as Array)[0] as Dictionary)["draft"] as Dictionary;
+        Test.assertEqual(1500, curlDraft["load100"]);
+        Test.assertEqual(12, curlDraft["reps"]);
+        Test.assert((exercises[0] as Dictionary)["askLoad"] == null);
+        Test.assert((exercises[0] as Dictionary)["askReps"] == null);
+        // Leg Press had no cache: asks for both weight and reps.
+        Test.assertEqual(true, (exercises[2] as Dictionary)["askLoad"]);
+        Test.assertEqual(true, (exercises[2] as Dictionary)["askReps"]);
+        Test.assert(LiveLogic.validRecord(day.record()));
+        Test.assert(day.sync().fakeNotes().indexOf("Changed on phone") >= 0);
+        return true;
+    }
+
+    // Empty reply refuses dropping the last exercise and tells "Phone change not shown"; a later
+    // reply removing it and adding another succeeds without "not shown".
+    (:test)
+    function testEmptyReplyRefusesLastThenReplaces(logger as Test.Logger) as Boolean {
+        var day = opened(2);
+        var empty = workout(day, 0);
+        var ew = (empty["data"] as Dictionary)["workout"] as Dictionary;
+        ew["entries"] = [];
+        look(day);
+        answer(day, 200, empty);
+        var exercises = (day.controller.session() as Dictionary)["exercises"] as Array;
+        Test.assertEqual(1, exercises.size());
+        Test.assertEqual("Row", (exercises[0] as Dictionary)["name"]);
+        Test.assert(day.sync().fakeNotes().indexOf("Phone change not shown") >= 0);
+
+        var replaced = workout(day, 0);
+        var leg = curlApiEntry("leg", "Leg Press");
+        var legSet = (leg["sets"] as Array)[0] as Dictionary;
+        legSet["weight"] = "80kg";
+        legSet["reps"] = 8;
+        var rw = (replaced["data"] as Dictionary)["workout"] as Dictionary;
+        rw["entries"] = [leg];
+        look(day);
+        answer(day, 200, replaced);
+        exercises = (day.controller.session() as Dictionary)["exercises"] as Array;
+        Test.assertEqual(1, exercises.size());
+        Test.assertEqual("Leg Press", (exercises[0] as Dictionary)["name"]);
+        Test.assert(LiveLogic.validRecord(day.record()));
+        return true;
+    }
+
+    // Session changed mid-ADD (e.g. a draft edit) restarts cleanly from the looks and keeps both.
+    (:test)
+    function testSessionChangeMidAddRestarts(logger as Test.Logger) as Boolean {
+        var day = opened(2);
+        var reply = workout(day, 0);
+        var entries = ((reply["data"] as Dictionary)["workout"] as Dictionary)["entries"] as Array;
+        entries.add(curlApiEntry("curl", "Bicep Curl"));
+        look(day);
+        day.sync().onApiReply(200, reply, day.sync().requestNumber());
+        // Step into REMOVE / CACHE / ADD (before COMMIT).
+        for (var i = 0; i < 4 && day.sync().liveDue() != null; i++) {
+            day.sync().runDue(day.sync().liveDue() as Number);
+        }
+        Test.assertEqual(1, ((day.controller.session() as Dictionary)["exercises"] as Array).size());
+        // Change draft of existing exercise mid-merge.
+        Test.assert(day.controller.updateDraft(day.entry, 0, "load100", 6500));
+        settle(day);
+        var exercises = (day.controller.session() as Dictionary)["exercises"] as Array;
+        Test.assertEqual(2, exercises.size());
+        Test.assertEqual(6500, (slot(day, 0)["draft"] as Dictionary)["load100"]);
+        Test.assertEqual("Bicep Curl", (exercises[1] as Dictionary)["name"]);
+        return true;
+    }
+
+    // A list change shows "Changed on phone" over the Overview whatever exercise is focused,
+    // without showing it over an unaffected ExerciseView.
+    (:test)
+    function testOverviewNoteOnListChange(logger as Test.Logger) as Boolean {
+        var app = getApp();
+        app.phoneNote("Changed on phone", ["e4", ""]);
+        app.overviewShown = true;
+        Test.assertEqual("Changed on phone", app.phoneText("e1"));
+        app.overviewShown = false;
+        Test.assert(app.phoneText("e1") == null);
+        Test.assertEqual("Changed on phone", app.phoneText("e4"));
+        return true;
+    }
+
+    // Last exercise refused removal: logging all sets and an added set sends nothing and keeps
+    // the link open; if the exercise returns in a later look, the sets go out.
+    (:test)
+    function testRefusedLastExerciseKeepsLinkOpen(logger as Test.Logger) as Boolean {
+        var day = opened(2);
+        var empty = workout(day, 0);
+        var ew = (empty["data"] as Dictionary)["workout"] as Dictionary;
+        ew["entries"] = [];
+        look(day);
+        answer(day, 200, empty);
+        Test.assertEqual(0, (day.record()["entries"] as Dictionary)[day.entry][1]);
+        Test.assertEqual("open", day.state());
+
+        for (var i = 0; i < 3; i++) {
+            Test.assert(day.controller.completeDraft(day.entry, i, Time.now().value()));
+            settle(day);
+            Test.assert(day.asks(null));
+            Test.assertEqual("open", day.state());
+        }
+        Test.assert(day.controller.addSet(day.entry));
+        Test.assert(day.controller.completeDraft(day.entry, 3, Time.now().value()));
+        settle(day);
+        Test.assert(day.asks(null));
+        Test.assertEqual("open", day.state());
+        Test.assertEqual(Liftosaur.LIVE_GONE, day.confirmed(3));
+
+        look(day);
+        answer(day, 200, workout(day, 0));
+        day.drive();
+        Test.assertEqual("open", day.state());
+        Test.assert(day.asks(Liftosaur.REQ_LIVE_SETS));
+        var rows = day.rows();
+        Test.assertEqual(4, rows.size());
+        var appended = 0;
+        for (var i = 0; i < rows.size(); i++) {
+            if ((rows[i] as Dictionary)["append"] == true) {
+                appended++;
+            }
+        }
+        Test.assertEqual(1, appended);
         return true;
     }
 }

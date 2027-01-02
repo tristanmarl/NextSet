@@ -28,6 +28,8 @@ type SetId = { week: number; day: number; entryId: string; warmup: boolean; inde
 export type PhoneSet = SetId & { id?: string; step?: number; gone: boolean; set: LiftSet };
 // Values typed into an open set.
 export type PhoneTyped = SetId & { id: string; step?: number; reps: number | null; weight: Weight | null };
+// An exercise removed on the phone (and synced to Liftosaur).
+export type PhoneRemoved = { week: number; day: number; entryId: string; step?: number };
 export type State = {
   programId: string;
   start: { week: number; day: number };
@@ -43,6 +45,7 @@ export type State = {
   }[];
   phoneSets: PhoneSet[];
   phoneTyped?: PhoneTyped[];
+  phoneRemoved?: PhoneRemoved[];
   phoneNote?: string;
   // First working set of each exercise of the start day, as the program says it now.
   weights: (string | null)[];
@@ -174,22 +177,27 @@ export function judge(
   // A discarded workout is never dumped: it is the day that was next when the run began.
   const sessionDay = (id: string) => sessions.get(id) ?? state.start;
 
-  // The app names an exercise by its own id ("e2": second of the day's plan) or by Liftosaur's.
+  // The app names an exercise by Liftosaur's id (d.lift, when the live record knew it), else by
+  // its own id ("e2": second of the day's plan) or by Liftosaur's in d.entry.
   function watchSet(d: any, name?: string): WatchSet {
     const where = sessionDay(String(d.session));
     const plan = state.plans.find((p) => p.week === where.week && p.day === where.day);
     const exercises = plan?.entries.filter((e) => e.sets > 0) ?? [];
     const position = /^e(\d+)$/.exec(String(d.entry));
     const named = exercises.filter((e) => e.name === name);
-    const entry =
-      exercises.find((e) => e.entryId === d.entry) ??
-      (position ? exercises[Number(position[1]) - 1] : named.length === 1 ? named[0] : undefined);
+    const entryId =
+      typeof d.lift === "string" && d.lift.length > 0
+        ? d.lift
+        : (
+            exercises.find((e) => e.entryId === d.entry) ??
+            (position ? exercises[Number(position[1]) - 1] : named.length === 1 ? named[0] : undefined)
+          )?.entryId ?? "unknown " + d.entry;
     const warmup = d.warmup === true || d.warmup === 1;
     return {
       session: String(d.session),
       week: where.week,
       day: where.day,
-      entryId: entry?.entryId ?? "unknown " + d.entry,
+      entryId,
       warmup,
       index: warmup && d.slot >= 100 ? d.slot - 100 : d.slot,
       ...(d.sid == null ? {} : { sid: String(d.sid) }),
@@ -335,7 +343,8 @@ export function judge(
     const discards = events.flatMap((e, at) =>
       e.name === "discarded" ? [{ at, day: day(sessionDay(String(e.data.session))) }] : []
     );
-    const thrownAway = (p: PhoneSet) => discards.some((d) => d.day === day(p) && stepAt(p.step) < d.at);
+    const thrownAway = (p: { week: number; day: number; step?: number }) =>
+      discards.some((d) => d.day === day(p) && stepAt(p.step) < d.at);
 
     // null: the set is not to be done.
     const wanted = new Map<string, { set: SetId; values: Values | null }>();
@@ -411,9 +420,10 @@ export function judge(
     }
     // Watch history and Liftosaur, both ways: no word of the phone excuses a difference here.
     const third: string[] = [];
-    const held = dumped
+    const historySets = dumped
       .filter((d) => d.session.where === "history")
-      .flatMap((d) => d.sets.filter((set) => set.done).map((set) => watchSet(set, set.name)));
+      .flatMap((d) => d.sets.map((set) => ({ done: !!set.done, set: watchSet(set, set.name) })));
+    const held = historySets.filter((s) => s.done).map((s) => s.set);
     if (held.length === 0 && expect.records !== 0) {
       third.push("the watch printed no history");
     }
@@ -427,6 +437,37 @@ export function judge(
     for (const d of done) {
       if (days.has(day(d.record)) && !d.names.some((n) => onWatch.has(n)) && missing !== "all" && !excused.has(d.pos)) {
         third.push(`${d.names.at(-1)} is in Liftosaur, not in the watch's history`);
+      }
+    }
+    // An exercise removed on the phone: without working sets logged on the watch it must be gone
+    // from both sides (even open sets); with them its logged sets stay in the watch's history.
+    const watchHasWorking = (r: PhoneRemoved) =>
+      kept.some(([, s]) => !s.warmup && s.week === r.week && s.day === r.day && s.entryId === r.entryId) ||
+      [...trying].some((id) => {
+        const [session, d, entryId, kind] = id.split("|");
+        return !discarded.has(session) && d === day(r) && entryId === r.entryId && !kind.startsWith("warmup");
+      });
+    for (const r of (state.phoneRemoved ?? []).filter((x) => !thrownAway(x))) {
+      if (!watchHasWorking(r)) {
+        if (state.records.some((rec) => rec.week === r.week && rec.day === r.day && rec.entries.some((e) => e.entryId === r.entryId))) {
+          second.push(`${day(r)}|${r.entryId} was removed on the phone, Liftosaur still has it`);
+        }
+        if (historySets.some(({ set }) => set.week === r.week && set.day === r.day && set.entryId === r.entryId)) {
+          third.push(`${day(r)}|${r.entryId} was removed on the phone, watch history still has it`);
+        }
+      } else if (missing !== "all" && expect.records !== 0) {
+        for (const [id, set] of kept) {
+          if (
+            !set.warmup &&
+            !trying.has(id) &&
+            set.week === r.week &&
+            set.day === r.day &&
+            set.entryId === r.entryId &&
+            !onWatch.has(canon(set))
+          ) {
+            third.push(`${canon(set)} was logged on the watch, not in the watch's history`);
+          }
+        }
       }
     }
     return { first, second, third, count: done.length, wanted: wanted.size };

@@ -71,13 +71,14 @@ A script is a list of steps, each a list whose first item is its name.
 | `["crash", "stored", 3]`, `["crash", "stored", 3, 20]` | [End the app at an exact point](#crashes) from now on, with a fourth value again after every 20 more |
 | `["until", "set", 0, 1, {"done": true}]` | The watch shows this set (exercise from 0, slot from 0, warmups from 100) with these values: `done`, `phone` (logged on the phone), `reps`, `weight`, `rpe10`. A done set's values, else the open set's draft. A sixth value is the limit in ms (default 45000) |
 | `["until", "exercise", 1, "Leg Press"]`, `["until", "sets", 0, 3]`, `["until", "warmups", 0, 1]` | The watch shows this name, or so many sets |
+| `["until", "exercises", 4]`, `["until", "shown", "Bench Press"]`, `["until", "phone", "Phone change not shown"]` | The workout on the watch has this many exercises, the exercise screen shows this exercise, or the workout screen shows this phone notice (default limit 45000 ms) |
 | `["until", "reply"]` | A reply arrived after the step began: the next step acts while it is being merged |
-| `["do", "agrees"]` | Live workout: wait until the watch and the open workout have the same sets, done and open, with the same values, also what the phone did. The robot sends its sets again until then, and opens the Overview now and then so that the app looks. Gives up after 45 s, check 8 reports it. Nothing to do without a workout |
+| `["do", "agrees"]` | Live workout: wait until the watch and the open workout have the same sets, done and open, with the same values, also what the phone did. When the watch knows Liftosaur's entry ids, exercises are matched by id and their order is compared (an exercise only the watch has with working sets logged on the watch is not a difference; one only Liftosaur has, or an unlogged one only the watch has, is). The robot sends its sets again until then, and opens the Overview now and then so that the app looks. Gives up after 45 s, check 8 reports it. Nothing to do without a workout |
 | `["wait", 500]` | Only where nothing can be waited for |
 | `["do", "swap", 0, ...]` | Sent to `/_bench/do`: a phone action or a fault |
 | `["die"]` | End the app like a crash, without `onStop`; the next launch goes on with the next step |
 | `["quit"]` | End it normally, then the same |
-| `["do", "shows"]` | Live workout: within 12 s the open workout in Liftosaur has what the watch has logged, values and day included. The robot adds the watch's sets. Sets the phone's user touched are left out. `["do", "shows", "none"]`: no workout is open. `"untouched"`: nothing is done but what the phone did. Never fails the step, check 8 reports it |
+| `["do", "shows"]` | Live workout: within 12 s the open workout in Liftosaur has what the watch has logged, values and day included (matched by Liftosaur entry id when known). The robot adds the watch's sets. Sets the phone's user touched are left out. `["do", "shows", "none"]`: no workout is open. `"untouched"`: nothing is done but what the phone did. Never fails the step, check 8 reports it |
 | `["dump"]` | Print session, history and queue. Added at the end of every script |
 
 NextSet ignores START on a new screen for 800 ms (finish choice, confirmation, question, set editor). The bench copy
@@ -129,7 +130,7 @@ before and after every action, unless it is offline.
 
 | | |
 | --- | --- |
-| Phone | `start`, `sync`, `offline`, `online`, `tick e s`, `untick e s`, `correct e s reps weight`, `type e s reps weight` (null = not typed), `rpe e s value`, `target e s reps weight` ("Edit Target"), `swap e exercise equipment`, `addset e`, `addwarmup e`, `delset e s`, `delopen e s` (only a set nobody has done), `addexercise exercise equipment`, `delexercise e`, `move e to`, `note text` (the workout's notes), `finish`, `discard` |
+| Phone | `start`, `sync`, `offline`, `online`, `tick e s`, `untick e s`, `correct e s reps weight`, `type e s reps weight` (null = not typed), `rpe e s value`, `target e s reps weight` ("Edit Target"), `swap e exercise equipment`, `addset e`, `addwarmup e`, `delset e s`, `delopen e s` (only a set nobody has done), `addexercise exercise equipment`, `addopenexercise exercise equipment` (only below 12 exercises), `delexercise e`, `delopenexercise e` (only an exercise nobody has done a set of, never the last one), `move e to`, `note text` (the workout's notes), `finish`, `discard` |
 | Both at once | `collide action args...`: the phone does it, and its sync, which has read the server's copy already, stores only after the watch's next set write. That write is answered 200 and is gone |
 | For the judge | `overruled action args...`: the watch's version is to stay, so the judge does not take note of the action. `maybe action args...`: never fails (random runs) |
 | Program | `program name` (another text from `server/programs.ts`) |
@@ -180,8 +181,8 @@ the order of the lines is not the order in time; `t` is.
 | `@buzz` | `t` |
 | `@request` | `t`, `active` (a workout is on the watch): a request to `/api/v1` was sent |
 | `@timers` | `n`: more than three timers running at once; the scenario fails |
-| `@sid` | `session`, `entry`, `slot`, `warmup`, `sid`: a merge gave this set Liftosaur's id (setting 2). `@logged`, `@corrected`, `@deleted` and `@set` have `sid` too when the set has one |
-| `@phonechange` | `session`, `view`, `sinceKey` (ms since the last key), `timed` (a timed set runs), `t`: the workout changed without a key, so by a merge (setting 2) |
+| `@sid` | `session`, `entry`, `slot`, `warmup`, `sid`: a merge gave this set Liftosaur's id (setting 2). `@logged`, `@corrected`, `@deleted`, `@trying` and `@set` have `sid` too when the set has one, and all six carry optional `lift` (Liftosaur's entry id of the exercise) once the live record knew it |
+| `@phonechange` | `session`, `view`, `sinceKey` (ms since the last key), `timed` (a timed set runs), `t`: the workout changed without a key, so by a merge (setting 2), including added, removed and moved exercises |
 | `@session` | `where` ("active" or "history"), `id`, `programId`, `week`, `day`, `startTime`, `endTime` (seconds), `outcome`. A history record does not know its week and day, so the robot notes them at the first logged set |
 | `@set` | A set of the `@session` with this id: `session`, `entry`, `name`, `slot`, `warmup`, `done`, `reps`, `repsLeft`, `weight`, `rpe`, `sec`, `secLeft` |
 | `@queue` | `id`, `state`, `error` (one line per waiting upload) |
@@ -225,10 +226,13 @@ A fault that was never used, or a crash that was not reached, fails the run: the
 Only a sweep may have crashes that were not reached, and it has to have one: that proves it went through all points.
 
 `receive: true` (setting 2, with `live`): every set has one last word, the watch's or the phone's, in the order of
-the steps; a typed value counts for a set the watch logs afterwards. Check 1 holds Liftosaur to it, check 3 says
-watch history and Liftosaur agree on every set (by Liftosaur's set id, whatever the phone did), check 5 also says no
-phone change was taken over within 3 s of a vibration, and check 9 that none was taken over over another screen than
-Overview or Exercise, during a timed set or within 2 s of a key (a scenario without any taken over fails).
+the steps; a typed value counts for a set the watch logs afterwards. Added exercises' sets count like any others in
+checks 1 to 3 (matched by `lift` when present). Check 1 holds Liftosaur to it, check 2 and check 3 also say an exercise
+removed on the phone with no working sets logged on the watch must not be in Liftosaur or in the watch's history (and
+one with watch-logged sets must keep them in the watch's history), check 3 says watch history and Liftosaur agree on
+every set (by Liftosaur's set id, whatever the phone did), check 5 also says no phone change was taken over within 3 s
+of a vibration, and check 9 that none (list changes included) was taken over over another screen than Overview or
+Exercise, during a timed set or within 2 s of a key (a scenario without any taken over fails).
 `saved: true` (random runs with a phone) expects one workout per workout the watch saved, instead of `records`,
 `advanced` and `weights`.
 
@@ -247,7 +251,8 @@ as failed, but when it passes it does: then the mark has to go.
 
 The seed in the name makes the program, the steps and the faults, so `random-17` is always the same run.
 `random-17-live` is that run with the live workout on, and `random-17-sync` one with the watch taking over what the
-phone changes: the same program and lifter, phone changes between two `agrees`, and no crashes, restarts or added
+phone changes: the same program and lifter, phone changes (including adding below 12 exercises, removing an unlogged
+non-last exercise and moving exercises) between two `agrees`, and no crashes, restarts or added
 sets (a crash in a live step ends the link; a set added but not logged is never sent). `random.sh` runs every fourth
 seed live, every second of those as `-sync`. It has a
 fixed start (sync) and end (connection back, no more crashes, save if a workout is open, upload, dump). Between them are only `maybe`

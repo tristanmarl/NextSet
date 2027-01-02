@@ -98,11 +98,20 @@ module EditorLogic {
         return single && mode == MODE_EDIT;
     }
 
+    // Whether closing the next-set editor writes this field: a changed value, or a field the plan
+    // left open (load or reps, confirmed even when unchanged).
+    function writesValue(field as String, value as Number, opened as Number,
+                         needLoad as Boolean, needReps as Boolean) as Boolean {
+        return value != opened ||
+            (needLoad && Model.sameString(field, "load100")) ||
+            (needReps && Model.sameString(field, "reps"));
+    }
+
     // Whether closing the next-set editor writes this field: a changed value, or the load while
     // it was never entered (START on an unchanged 0 confirms "no added weight").
     function writesField(field as String, value as Number, opened as Number,
                          unentered as Boolean) as Boolean {
-        return value != opened || (unentered && Model.sameString(field, "load100"));
+        return writesValue(field, value, opened, unentered, false);
     }
 
     // The first row is preselected: Continue in the last-set editor, else the weight (reps can

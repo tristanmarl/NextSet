@@ -7,18 +7,18 @@ import { act, lifter, live, once, shows } from "./live";
 import { progressed, small, unchanged, uploaded } from "./steps";
 import type { Scenario, Step } from "./types";
 
-const finish: Step[] = [lifter("save"), ...uploaded];
-const set = (exercise: number, slot: number, want: object): Step => ["until", "set", exercise, slot, want];
-const done = (exercise: number, slot: number, want: object = {}) => set(exercise, slot, { done: true, ...want });
-const count = (what: "sets" | "warmups", exercise: number, n: number): Step => ["until", what, exercise, n];
-const named = (exercise: number, name: string): Step => ["until", "exercise", exercise, name];
-const key = (name: string): Step => ["key", name];
-const wait = (ms: number): Step => ["wait", ms];
+export const finish: Step[] = [lifter("save"), ...uploaded];
+export const set = (exercise: number, slot: number, want: object): Step => ["until", "set", exercise, slot, want];
+export const done = (exercise: number, slot: number, want: object = {}) => set(exercise, slot, { done: true, ...want });
+export const count = (what: "sets" | "warmups", exercise: number, n: number): Step => ["until", what, exercise, n];
+export const named = (exercise: number, name: string): Step => ["until", "exercise", exercise, name];
+export const key = (name: string): Step => ["key", name];
+export const wait = (ms: number): Step => ["wait", ms];
 // Both sides have the same sets with the same values.
-const agrees = act("agrees");
-const rest = (all: Step[]): Step[] => [lifter("log", "all"), ...all, ...finish];
+export const agrees = act("agrees");
+export const rest = (all: Step[]): Step[] => [lifter("log", "all"), ...all, ...finish];
 
-function receive(name: string, about: string, world: Scenario["world"], steps: Step[], expect: Expect): Scenario {
+export function receive(name: string, about: string, world: Scenario["world"], steps: Step[], expect: Expect): Scenario {
   const scenario = live(name, about, world, steps, expect);
   return { ...scenario, prefs: { liveSync: 2 }, expect: { ...scenario.expect, receive: true } };
 }

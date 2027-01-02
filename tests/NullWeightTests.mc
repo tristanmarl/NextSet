@@ -416,4 +416,108 @@ module NullWeightTests {
         var number = Model.validUpload(done);
         return WorkoutTests.check(logger, !text && !number, "a bad missed list is rejected") && ok;
     }
+
+    // ---- askReps: twin of askLoad when the plan has no reps ----
+
+    function noRepsReply(weights as Array) as Dictionary {
+        var reply = machine(weights);
+        var sets = SyncProblemTests.problemEntry(reply)["sets"] as Array;
+        for (var i = 0; i < sets.size(); i++) {
+            var set = sets[i] as Dictionary;
+            set["reps"] = null;
+        }
+        return reply;
+    }
+
+    function noRepsSession(weights as Array, cache as Dictionary?) as Dictionary? {
+        var routine = Catalog.parseRoutine(noRepsReply(weights), 1, 1);
+        if (routine == null) {
+            return null;
+        }
+        return Catalog.createSession((routine as Dictionary)["id"] as String, "reps-1", 1,
+            1790752141, cache, {"routines" => [routine]});
+    }
+
+    (:test)
+    function testAskRepsAloneAndWithAskLoad(logger as Test.Logger) as Boolean {
+        var repsOnly = noRepsSession(["50kg", "50kg"], null);
+        var both = noRepsSession([null, null], null);
+        if (repsOnly == null || both == null) {
+            return WorkoutTests.check(logger, false, "askReps fixtures parse");
+        }
+        var ex1 = firstExercise(repsOnly);
+        var ex2 = firstExercise(both);
+        Test.assert(Model.validStoredSession(repsOnly, false));
+        Test.assert(Model.validStoredSession(both, false));
+        Test.assert(ex1["askLoad"] == null);
+        Test.assertEqual(true, ex1["askReps"]);
+        Test.assertEqual(true, ex2["askLoad"]);
+        Test.assertEqual(true, ex2["askReps"]);
+        Test.assertEqual("50 kg × –", UiFormat.draftLine(ex1, 0));
+        Test.assertEqual("– kg × –", UiFormat.draftLine(ex2, 0));
+        var parts = UiFormat.valueParts(ex1, 0, null, 0);
+        Test.assertEqual("–", (parts[3] as Array)[0]);
+        Test.assertEqual("plain", (parts[3] as Array)[1]);
+        Test.assertEqual("50×–/50×–", Navigator.targetPreview(ex1["planTargets"] as Array, "weight", false));
+        Test.assertEqual("–/–", Navigator.targetPreview(ex2["planTargets"] as Array, "weight", true));
+        // Cache prefills both load and reps and clears both flags.
+        var id = ex2["exerciseId"] as String;
+        var cache = {id => {"exerciseId" => id, "loadType" => "weight", "unit" => "kg",
+            "sets" => [[0, 4500, 12, null], [1, 5000, 10, null]]}};
+        var known = noRepsSession([null, null], cache) as Dictionary;
+        var exK = firstExercise(known);
+        Test.assert(exK["askLoad"] == null);
+        Test.assert(exK["askReps"] == null);
+        Test.assertEqual(4500, ((Model.slotAt(exK, 0) as Dictionary)["draft"] as Dictionary)["load100"]);
+        Test.assertEqual(12, ((Model.slotAt(exK, 0) as Dictionary)["draft"] as Dictionary)["reps"]);
+        Test.assertEqual(10, ((Model.slotAt(exK, 1) as Dictionary)["draft"] as Dictionary)["reps"]);
+        return true;
+    }
+
+    (:test)
+    function testRepsMustBeEnteredBeforeLoggingAndAlwaysSent(logger as Test.Logger) as Boolean {
+        var session = noRepsSession([null, null, null], null) as Dictionary;
+        var id = firstExercise(session)["entryId"] as String;
+        Test.assert(SessionLogic.needsLoad(firstExercise(session), 0));
+        Test.assert(SessionLogic.needsReps(firstExercise(session), 0));
+        Test.assert(!SessionLogic.needsReps(firstExercise(session), Model.WARMUP_BASE));
+        // Entering load alone still blocks logging until reps are entered too.
+        var loadOnly = SessionLogic.updateDraft(session, id, 0, "load100", 4000) as Dictionary;
+        Test.assert(firstExercise(loadOnly)["askLoad"] == null);
+        Test.assertEqual(true, firstExercise(loadOnly)["askReps"]);
+        Test.assert(SessionLogic.completeSet(loadOnly, id, 0, {"load100" => 4000, "reps" => 1},
+            1790752200) == null);
+        // Entering reps clears askReps and carries to following null-reps open sets.
+        var ready = SessionLogic.updateDraft(loadOnly, id, 0, "reps", 12) as Dictionary;
+        Test.assert(firstExercise(ready)["askReps"] == null);
+        Test.assertEqual(12, ((Model.slotAt(firstExercise(ready), 1) as Dictionary)["draft"] as Dictionary)["reps"]);
+        Test.assertEqual(12, ((Model.slotAt(firstExercise(ready), 2) as Dictionary)["draft"] as Dictionary)["reps"]);
+        var logged = SessionLogic.completeSet(ready, id, 0, {"load100" => 4000, "reps" => 12},
+            1790752200);
+        Test.assert(logged != null);
+        // EditorLogic.writesValue confirms unchanged values while unentered.
+        Test.assert(EditorLogic.writesValue("reps", 1, 1, false, true));
+        Test.assert(!EditorLogic.writesValue("reps", 1, 1, true, false));
+        Test.assert(EditorLogic.writesValue("load100", 0, 0, true, true));
+        Test.assert(EditorLogic.writesValue("reps", 1, 1, true, true));
+        // LiveLogic.omitUnchanged always sends reps when plan had no reps (even on carried set 1).
+        var done1 = SessionLogic.completeSet(logged as Dictionary, id, 1,
+            {"load100" => 4000, "reps" => 12}, 1790752250) as Dictionary;
+        var ex = firstExercise(done1);
+        var slot1 = Model.slotAt(ex, 1) as Dictionary;
+        var completed = {"reps" => 12, "weight" => "40kg"};
+        LiveLogic.omitUnchanged(completed, ex, 1, slot1, {"askWeight" => false, "askReps" => false});
+        Test.assertEqual(12, completed["reps"]);
+        // Validation rejects non-Boolean askReps and bad lastEntry.
+        var badSession = SessionLogic.copyDictionary(session);
+        badSession["lastEntry"] = 0;
+        Test.assert(!Model.validStoredSession(badSession, false));
+        var badAsk = noRepsSession(["50kg"], null) as Dictionary;
+        firstExercise(badAsk)["askReps"] = "yes";
+        Test.assert(!Model.validStoredSession(badAsk, false));
+        var badRoutine = Catalog.parseRoutine(noRepsReply(["50kg"]), 1, 1) as Dictionary;
+        firstEntry(badRoutine)["askReps"] = 1;
+        Test.assert(!Model.validTemplate(badRoutine));
+        return true;
+    }
 }

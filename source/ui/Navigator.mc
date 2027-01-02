@@ -151,12 +151,41 @@ module Navigator {
         WatchUi.pushView(view, new SetEditDelegate(view), WatchUi.SLIDE_UP);
     }
 
-    // START on the set screen while the weight was never entered: the one-field Change weight
-    // editor, ignoring a START that belongs to the press that opened it.
-    function askLoad(entryId as String, slot as Number) as Void {
-        var view = new SetEditView(entryId, slot, false, true);
+    // START on the set screen while weight and/or reps were never entered: opens the editor on
+    // the missing field(s), ignoring a START that belongs to the press that opened it.
+    function askSet(entryId as String, slot as Number, needLoad as Boolean,
+                    needReps as Boolean) as Void {
+        var single = !(needLoad && needReps);
+        var view = new SetEditView(entryId, slot, false, single);
+        if (single && needReps && !needLoad) {
+            view.editReps();
+        }
         view.guardStart();
         WatchUi.pushView(view, new SetEditDelegate(view), WatchUi.SLIDE_UP);
+    }
+
+    function askLoad(entryId as String, slot as Number) as Void {
+        askSet(entryId, slot, true, false);
+    }
+
+    // Keeps the active workout screen in sync right after a phone merge commits: leaves a removed
+    // exercise for the Overview, and updates Overview selection by entryId. Never opens FinishChoice.
+    function afterMerge(session as Dictionary) as Void {
+        if (!(WatchUi has :getCurrentView)) {
+            return;
+        }
+        var current = WatchUi.getCurrentView();
+        if (!(current instanceof Array) || (current as Array).size() == 0) {
+            return;
+        }
+        var top = (current as Array)[0];
+        if (top instanceof ExerciseView) {
+            if (SessionLogic.exerciseIndex(session, (top as ExerciseView).entryId()) < 0) {
+                WatchUi.popView(WatchUi.SLIDE_DOWN);
+            }
+        } else if (top instanceof OverviewView) {
+            (top as OverviewView).syncSelection(session);
+        }
     }
 
     function configNumberEdit(kind as String, parentId as String, id as String,
@@ -242,11 +271,15 @@ module Navigator {
             }
             if (Model.sameString(loadType, "timed")) {
                 result += target["durationSec"].toString() + "s";
-            } else if (target["load100"] instanceof Number && !(askLoad && target["load100"] == 0)) {
-                result += UiFormat.load100(target["load100"] as Number) + "×" +
-                    target["reps"].toString() + (target["amrap"] == true ? "+" : "");
             } else {
-                result += target["reps"].toString() + (target["amrap"] == true ? "+" : "");
+                var reps = target["reps"] instanceof Number ?
+                    (target["reps"] as Number).toString() + (target["amrap"] == true ? "+" : "") :
+                    UiFormat.NO_LOAD;
+                if (target["load100"] instanceof Number && !(askLoad && target["load100"] == 0)) {
+                    result += UiFormat.load100(target["load100"] as Number) + "×" + reps;
+                } else {
+                    result += reps;
+                }
             }
         }
         if (targets.size() > count) {

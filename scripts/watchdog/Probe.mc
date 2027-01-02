@@ -54,6 +54,7 @@ class Probe {
     private var _keys as Array = [];
     private var _sent as Dictionary = {};
     private var _looks as Array = [];
+    private var _cache as Dictionary? = null;
     // reply() without the "loading" blocks.
     private var _light as Boolean = false;
     private var _session as Dictionary? = null;
@@ -70,7 +71,7 @@ class Probe {
     // and 44 (close, which registers a background reminder).
     private const LIST = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
         23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 45,
-        46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 59, 60, 61] as Array<Number>;
+        46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 59, 60, 61, 62, 63, 64, 65] as Array<Number>;
     private var _k as Number = 0;
     private var _running as Boolean = false;
     private var _page as Number = 0;
@@ -221,6 +222,18 @@ class Probe {
             case 60: return liveMerge(2);
             // 61 = live: merge a part of them
             case 61: return liveMerge(3);
+            // 62 = live: remove exercises from 12 exercises and 60 sets
+            case 62: return ["noactive", "liveday", "livestart", "liverecorded",
+                "liveremoveprep", "liveremove"];
+            // 63 = live: add one exercise of 10 sets to 11 exercises
+            case 63: return ["noactive", "liveday", "livestart", "liverecorded",
+                "liveaddprep", "liveadd"];
+            // 64 = live: reorder 12 exercises and 60 sets
+            case 64: return ["noactive", "liveday", "livestart", "liverecorded",
+                "liveorderprep", "liveorder"];
+            // 65 = live: rekey 12 exercises and 60 sets
+            case 65: return ["noactive", "liveday", "livestart", "liverecorded",
+                "liverekeyprep", "liverekey"];
             // 56 = phone finished: read the history
             case 56: return phoneUpload(["replyfound", "answer", "map"]);
             // 57 = phone finished: compare and done
@@ -346,6 +359,9 @@ class Probe {
         _live = null;
         _keys = [];
         _sent = {};
+        _looks = [];
+        _cache = null;
+        _session = null;
         _d = 1;
         _set = 0;
         _warmup = 0;
@@ -506,7 +522,8 @@ class Probe {
         49 => "30 rows", 50 => "confirmed", 51 => "marked", 52 => "null null", 53 => "null null",
         54 => "null null", 55 => "upload_sets null", 56 => "null null", 57 => "sync_next null",
         58 => "upload_start null", 59 => "12 looks", 60 => "reduced 3",
-        61 => "5 laps false"
+        61 => "5 laps false", 62 => "6 ex 48 laps", 63 => "12 ex 14 laps",
+        64 => "12 changed", 65 => "12 entries 60 sets"
     } as Dictionary<Number, String>;
 
     // From onStop: leaving is not a crash.
@@ -699,7 +716,8 @@ class Probe {
 
     private function isMergeStep(code as String) as Boolean {
         return ["liveday", "livestart", "liverecorded", "liveother", "livereduce", "livepart",
-            "livemerge"].indexOf(code) >= 0;
+            "livemerge", "liveremoveprep", "liveremove", "liveaddprep", "liveadd",
+            "liveorderprep", "liveorder", "liverekeyprep", "liverekey"].indexOf(code) >= 0;
     }
 
     // Apart from run: its locals would deepen the stack of every other step.
@@ -710,57 +728,11 @@ class Probe {
             _reply = null;
             return _routine == null ? "none " + Catalog.lastProblem : "projected";
         }
-        if (code.equals("livestart")) {
-            var session = Catalog.createSession((_routine as Dictionary)["id"] as String,
-                "session-1", 1, 1790752141, null,
-                {"routines" => [_routine]}) as Dictionary;
-            _routine = null;
-            var exercises = session["exercises"] as Array;
-            var count = 0;
-            for (var e = 0; e < exercises.size(); e++) {
-                var lists = [exercises[e]["slots"], exercises[e]["warmupSlots"]];
-                for (var l = 0; l < 2; l++) {
-                    var slots = lists[l] as Array;
-                    for (var i = 0; i < slots.size(); i++) {
-                        count++;
-                        slots[i]["completed"] = {"slot" => l * Model.WARMUP_BASE + i,
-                            "sequence" => count, "completedAt" => 1790752200,
-                            "updatedAt" => 1790752200, "load100" => 6000, "reps" => 10,
-                            "durationSec" => null};
-                    }
-                }
-            }
-            session["nextSetSequence"] = count + 1;
-            _session = session;
-            return count + " sets";
-        }
-        if (code.equals("liverecorded")) {
-            var session = _session as Dictionary;
-            var record = LiveLogic.open(session, wideDay(true), Liftosaur.LIVE_OPEN) as Dictionary;
-            var texts = {};
-            var keys = (record["sets"] as Dictionary).keys();
-            for (var i = 0; i < keys.size(); i++) { texts[keys[i]] = "10|6000|||"; }
-            _live = LiveLogic.confirm(record, texts);
-            return keys.size() + " sets";
-        }
-        if (code.equals("liveother")) {
-            // Without the "loading" blocks: with them the probe itself runs out of memory on the
-            // FR255s, and reducing them costs no bytecodes.
-            var other = wideDay(true);
-            var list = ((other["data"] as Dictionary)["workout"] as Dictionary)["entries"] as Array;
-            for (var i = 0; i < list.size(); i++) {
-                var rows = [] as Array;
-                rows.addAll(list[i]["sets"] as Array);
-                rows.addAll(list[i]["warmupSets"] as Array);
-                for (var s = 0; s < rows.size(); s++) {
-                    rows[s]["completed"] = {"reps" => 9, "weight" => "62.5kg", "rpe" => 8.5};
-                }
-            }
-            _reply = other;
-            return "";
-        }
+        if (code.equals("livestart")) { return liveStart(); }
+        if (code.equals("liverecorded")) { return liveRecorded(); }
+        if (code.equals("liveother")) { return liveOther(); }
         if (code.equals("livereduce")) {
-            _looks = LiveMerge.reduce(_reply, _live as Dictionary) as Array;
+            _looks = LiveMerge.reduce(_reply, _live as Dictionary, _session) as Array;
             return _looks.size() + " looks";
         }
         if (code.equals("livepart")) {
@@ -772,7 +744,218 @@ class Probe {
                 _looks.slice(0, LiveMerge.PART), {}, 1790752400, null) as Dictionary;
             return (result["laps"] as Array).size() + " laps " + result["notShown"];
         }
+        if (code.equals("liveremoveprep")) { return liveRemovePrep(); }
+        if (code.equals("liveremove")) {
+            var result = LiveMerge.remove(_session as Dictionary, _live as Dictionary,
+                _looks, {}, 1790752400) as Dictionary;
+            return ((result["session"] as Dictionary)["exercises"] as Array).size() + " ex " +
+                (result["laps"] as Array).size() + " laps";
+        }
+        if (code.equals("liveaddprep")) { return liveAddPrep(); }
+        if (code.equals("liveadd")) {
+            var result = LiveMerge.add(_session as Dictionary, _live as Dictionary,
+                _looks[0] as Array, {}, 1790752400, _cache, null) as Dictionary;
+            return ((result["session"] as Dictionary)["exercises"] as Array).size() + " ex " +
+                (result["laps"] as Array).size() + " laps";
+        }
+        if (code.equals("liveorderprep")) { return liveOrderPrep(); }
+        if (code.equals("liveorder")) {
+            var result = LiveMerge.reorder(_session as Dictionary, _live as Dictionary,
+                _looks) as Dictionary;
+            return (result["changed"] as Array).size() + " changed";
+        }
+        if (code.equals("liverekeyprep")) { return liveRekeyPrep(); }
+        if (code.equals("liverekey")) {
+            var fresh = LiveLogic.rekey(_session as Dictionary, _live as Dictionary);
+            return (fresh["entries"] as Dictionary).size() + " entries " +
+                (fresh["sets"] as Dictionary).size() + " sets";
+        }
         return "";
+    }
+
+    private function liveStart() as String {
+        var session = Catalog.createSession((_routine as Dictionary)["id"] as String,
+            "session-1", 1, 1790752141, null,
+            {"routines" => [_routine]}) as Dictionary;
+        _routine = null;
+        var exercises = session["exercises"] as Array;
+        var count = 0;
+        for (var e = 0; e < exercises.size(); e++) {
+            var lists = [exercises[e]["slots"], exercises[e]["warmupSlots"]];
+            for (var l = 0; l < 2; l++) {
+                var slots = lists[l] as Array;
+                for (var i = 0; i < slots.size(); i++) {
+                    count++;
+                    slots[i]["completed"] = {"slot" => l * Model.WARMUP_BASE + i,
+                        "sequence" => count, "completedAt" => 1790752200,
+                        "updatedAt" => 1790752200, "load100" => 6000, "reps" => 10,
+                        "durationSec" => null};
+                }
+            }
+        }
+        session["nextSetSequence"] = count + 1;
+        _session = session;
+        return count + " sets";
+    }
+
+    private function liveRecorded() as String {
+        var session = _session as Dictionary;
+        var record = LiveLogic.open(session, wideDay(true), Liftosaur.LIVE_OPEN) as Dictionary;
+        var texts = {};
+        var keys = (record["sets"] as Dictionary).keys();
+        for (var i = 0; i < keys.size(); i++) { texts[keys[i]] = "10|6000|||"; }
+        _live = LiveLogic.confirm(record, texts);
+        return keys.size() + " sets";
+    }
+
+    private function liveOther() as String {
+        // Without the "loading" blocks: with them the probe itself runs out of memory on the
+        // FR255s, and reducing them costs no bytecodes.
+        var other = wideDay(true);
+        var list = ((other["data"] as Dictionary)["workout"] as Dictionary)["entries"] as Array;
+        for (var i = 0; i < list.size(); i++) {
+            var rows = [] as Array;
+            rows.addAll(list[i]["sets"] as Array);
+            rows.addAll(list[i]["warmupSets"] as Array);
+            for (var s = 0; s < rows.size(); s++) {
+                rows[s]["completed"] = {"reps" => 9, "weight" => "62.5kg", "rpe" => 8.5};
+            }
+        }
+        _reply = other;
+        return "";
+    }
+
+    private function liveRemovePrep() as String {
+        var session = _session as Dictionary;
+        var exercises = session["exercises"] as Array;
+        var sets = (_live as Dictionary)["sets"] as Dictionary;
+        for (var e = 0; e < exercises.size(); e++) {
+            var ex = exercises[e] as Dictionary;
+            var id = ex["entryId"] as String;
+            var slots = ex["slots"] as Array;
+            var warmups = ex["warmupSlots"] as Array;
+            for (var s = 0; s < slots.size(); s++) {
+                var slot = slots[s] as Dictionary;
+                slot["sid"] = (sets[LiveLogic.slotKey(id, s)] as Array)[0];
+                if (e % 2 == 0 || s > 0) {
+                    var done = slot["completed"] as Dictionary;
+                    done["phone"] = true;
+                }
+            }
+            for (var w = 0; w < warmups.size(); w++) {
+                var slot = warmups[w] as Dictionary;
+                slot["sid"] = (sets[LiveLogic.slotKey(id, Model.WARMUP_BASE + w)] as Array)[0];
+                if (e % 2 == 1 && w > 0) {
+                    var done = slot["completed"] as Dictionary;
+                    done["phone"] = true;
+                }
+            }
+        }
+        session["rest"] = {"id" => 1, "entryId" => "e1", "slot" => 0, "state" => "running",
+            "durationSec" => 90, "startedAt" => 1790752200, "endsAt" => 1790752290};
+        session["lastCompleted"] = {"entryId" => "e1", "slot" => 0, "sequence" => 1};
+        _looks = [];
+        return "12 missing";
+    }
+
+    private function liveAddPrep() as String {
+        var session = _session as Dictionary;
+        var exercises = session["exercises"] as Array;
+        var removedId = (exercises[11] as Dictionary)["entryId"] as String;
+        session["exercises"] = exercises.slice(0, 11);
+        var live = _live as Dictionary;
+        (live["entries"] as Dictionary).remove(removedId);
+        var sets = live["sets"] as Dictionary;
+        var dropKeys = LiveLogic.entryKeys(sets, removedId);
+        for (var k = 0; k < dropKeys.size(); k++) {
+            sets.remove(dropKeys[k]);
+        }
+        // One unknown exercise with 10 working sets + 4 warmups, all already ticked on phone.
+        var rows = [] as Array;
+        for (var s = 0; s < 10; s++) {
+            var row = Seed.apiSet("add-w-" + s, s);
+            Catalog.dropUnused(row);
+            row["completed"] = {"reps" => 10, "weight" => "60kg", "rpe" => 8.5};
+            rows.add(row);
+        }
+        var wu = [] as Array;
+        for (var w = 0; w < 4; w++) {
+            var row = Seed.apiSet("add-u-" + w, w);
+            Catalog.dropUnused(row);
+            row["isWarmup"] = true;
+            row["completed"] = {"reps" => 5, "weight" => "30kg", "rpe" => null};
+            wu.add(row);
+        }
+        var added = {"entryId" => "entry-add", "exerciseId" => "exercise_barbell_add",
+            "equipment" => "barbell", "name" => "Added Barbell Row",
+            "superset" => null, "warmupSets" => wu, "sets" => rows};
+        var rep = {"data" => {"workout" => {"programId" => "x0001xxx",
+            "dayName" => "Week 12 - Upper Body Strength 1",
+            "dayData" => {"day" => 1, "week" => 1, "dayInWeek" => 1},
+            "startTime" => 1790752141000l, "entries" => [added]}}};
+        _looks = LiveMerge.reduce(rep, live, _session) as Array;
+        LiveMerge.reducePart(rep, _looks, 0, LiveMerge.REDUCE_PART);
+        _cache = new Store().loadPair("last");
+        return "ready";
+    }
+
+    private function liveOrderPrep() as String {
+        var exercises = (_session as Dictionary)["exercises"] as Array;
+        var list = [] as Array;
+        for (var i = exercises.size() - 1; i >= 0; i--) {
+            var id = (exercises[i] as Dictionary)["entryId"] as String;
+            list.add([id, {"superset" => i % 2 == 0 ? "A" : "B"}, [], []]);
+        }
+        _looks = list;
+        return "12 reversed";
+    }
+
+    private function liveRekeyPrep() as String {
+        var session = _session as Dictionary;
+        var exercises = session["exercises"] as Array;
+        var sets = (_live as Dictionary)["sets"] as Dictionary;
+        for (var e = 0; e < exercises.size(); e++) {
+            var ex = exercises[e] as Dictionary;
+            var id = ex["entryId"] as String;
+            var slots = ex["slots"] as Array;
+            var warmups = ex["warmupSlots"] as Array;
+            for (var s = 0; s < slots.size(); s++) {
+                var slot = slots[s] as Dictionary;
+                slot["sid"] = (sets[LiveLogic.slotKey(id, s)] as Array)[0];
+            }
+            for (var w = 0; w < warmups.size(); w++) {
+                var slot = warmups[w] as Dictionary;
+                slot["sid"] = (sets[LiveLogic.slotKey(id, Model.WARMUP_BASE + w)] as Array)[0];
+            }
+            // Reverse working slots so every known exercise moves every slot key.
+            ex["slots"] = [slots[2], slots[1], slots[0]];
+        }
+        // Drop e12 and append a new e13 with sids (crash between session and record writes).
+        var added = SessionLogic.copyDictionary(exercises[11] as Dictionary);
+        added["entryId"] = "e13";
+        added["liftosaurEntryId"] = "entry13";
+        var newSlots = [] as Array;
+        var oldSlots = added["slots"] as Array;
+        for (var s = 0; s < oldSlots.size(); s++) {
+            var copy = SessionLogic.copyDictionary(oldSlots[s] as Dictionary);
+            copy["sid"] = "new-" + s;
+            copy["completed"] = null;
+            newSlots.add(copy);
+        }
+        added["slots"] = newSlots;
+        var newWu = [] as Array;
+        var oldWu = added["warmupSlots"] as Array;
+        for (var w = 0; w < oldWu.size(); w++) {
+            var copy = SessionLogic.copyDictionary(oldWu[w] as Dictionary);
+            copy["sid"] = "new-w-" + w;
+            copy["completed"] = null;
+            newWu.add(copy);
+        }
+        added["warmupSlots"] = newWu;
+        var next = exercises.slice(0, 11);
+        next.add(added);
+        session["exercises"] = next;
+        return "12 shuffled";
     }
 
     private function run(code as String) as String {

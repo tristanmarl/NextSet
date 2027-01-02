@@ -1080,6 +1080,7 @@ class SessionController {
         if (!write(candidate)) {
             return false;
         }
+        Navigator.afterMerge(candidate);
         WatchUi.requestUpdate();
         return true;
     }

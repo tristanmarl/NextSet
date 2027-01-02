@@ -17,7 +17,7 @@ import { WarmupScheme_addSet } from "liftosaur/src/models/warmupScheme";
 import { Weight_build, Weight_roundConvertTo } from "liftosaur/src/models/weight";
 import { lb } from "liftosaur/node_modules/lens-shmens";
 import { programs, type Unit } from "./programs";
-import type { LiftSet, PhoneSet, PhoneTyped, PlanDay, State } from "./judge";
+import type { LiftSet, PhoneRemoved, PhoneSet, PhoneTyped, PlanDay, State } from "./judge";
 
 export type ApiReply = { status: number; body: string; data: any; code?: string; workout?: any };
 
@@ -85,6 +85,8 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
   }
 
   let online = true;
+  const phoneRemoved: PhoneRemoved[] = [];
+  const pendingRemoved: PhoneRemoved[] = [];
   const setOnline = (value: boolean) => {
     online = value;
     app.mockFetch.hasConnection = value;
@@ -92,6 +94,9 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
   const sync = async () => {
     if (online) {
       await reducer.run([Thunk_sync2({ force: true })]);
+      if (pendingRemoved.length) {
+        phoneRemoved.push(...pendingRemoved.splice(0));
+      }
     }
   };
   const run = async (action: any) => {
@@ -348,14 +353,41 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
         Progress_addExercise(d, settings(), [], 0, { id: exercise, equipment } as any, count)
       );
     },
+    // A random run stays below the watch's 12-exercise limit and the simulator's reply size.
+    addopenexercise: async (exercise, equipment) => {
+      const entries = need(progress(), "workout").entries;
+      const total = entries.reduce((n: number, entry: any) => n + entry.sets.length + entry.warmupSets.length, 0);
+      if (entries.length >= 11 || total >= 30) {
+        throw new Error("Too many exercises or sets");
+      }
+      await actions.addexercise(exercise, equipment);
+    },
     delexercise: async (e) => {
-      need(progress()?.entries[e], "exercise").sets.forEach((_: unknown, s: number) => removes(e, s));
+      const p = need(progress(), "workout");
+      const entry = need(p.entries[e], "exercise");
+      entry.warmupSets.forEach((_: unknown, w: number) => removes(e, 100 + w));
+      entry.sets.forEach((_: unknown, s: number) => removes(e, s));
+      if (counts) {
+        pendingRemoved.push({ week: p.week, day: p.dayInWeek, entryId: entry.id, step });
+      }
       await update(
         L()
           .p("entries")
           .recordModify((x: any[]) => remove(x, e)),
         "delete-exercise"
       );
+    },
+    // A random run only removes an exercise nobody has done a set of, and never the last one.
+    delopenexercise: async (e) => {
+      const entries = need(progress(), "workout").entries;
+      const entry = need(entries[e], "exercise");
+      if (entries.length <= 1) {
+        throw new Error("Cannot remove the last exercise");
+      }
+      if (entry.sets.some((s: any) => s.isCompleted) || entry.warmupSets.some((s: any) => s.isCompleted)) {
+        throw new Error("The exercise has a done set");
+      }
+      await actions.delexercise(e);
     },
     move: async (e, to) => {
       need(progress()?.entries[e], "exercise");
@@ -481,6 +513,7 @@ export async function createWorld(options: { program: string; unit: Unit; text?:
       })),
       phoneSets: [...phoneSets.values()],
       phoneTyped,
+      phoneRemoved,
       phoneNote,
     };
   }

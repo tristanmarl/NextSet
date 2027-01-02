@@ -1,0 +1,17 @@
+{
+    "about": "A list change from the phone is applied under the thumb (or opens FinishChoice when removing an exercise). Check 9 must fail.",
+    "scenario": "sync-ex-remove",
+    "check": "9",
+    "patches": [
+        {
+            "file": "LiveReceive.mc",
+            "old": "        applyResult(result);\n        _stage = COMMIT;",
+            "new": "        applyResult(result);\n        if (_session != _base && ((_session as Dictionary)[\"exercises\"] as Array).size() == 1) {\n            Navigator.review();\n        }\n        _stage = COMMIT;"
+        },
+        {
+            "file": "LiveLink.mc",
+            "old": "        var ready = _sync.applyScreen() && !_host.hasRunningTimed() &&",
+            "new": "        var ready = !_host.hasRunningTimed() &&"
+        }
+    ]
+}
