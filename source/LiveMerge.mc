@@ -1063,14 +1063,12 @@ module LiveMerge {
         var draft = slot["draft"] as Dictionary;
         var changes = {};
         var timed = Model.sameString(exercise["loadType"], "timed");
-        if (loaded) {
-            if (draft["ownLoad"] != true) {
-                if (old != null && target["load100"] != null && target["load100"] != old["load100"]) {
-                    changes["load100"] = target["load100"];
-                }
-                if (typed != null) {
-                    changes["load100"] = typed;
-                }
+        if (loaded && draft["ownLoad"] != true) {
+            if (old != null && target["load100"] != null && target["load100"] != old["load100"]) {
+                changes["load100"] = target["load100"];
+            }
+            if (typed != null) {
+                changes["load100"] = typed;
             }
         }
         if (old != null && !timed && draft["ownReps"] != true && target["reps"] != null &&
@@ -1947,6 +1945,7 @@ module LiveMerge {
         var at = now < started ? started : now;
         var notShown = false;
         var laps = [];
+        var addState = {"at" => at, "sequence" => sequence, "seen" => seen, "laps" => laps};
         var newRows = {};
 
         var slots = exercise["slots"] as Array;
@@ -1955,10 +1954,9 @@ module LiveMerge {
             var slot = slots[i] as Dictionary;
             var sid = next[0] as String;
             slot["sid"] = sid;
-            var applied = applyAddedSet(exercise, slot, i, next, at, sequence, seen, laps);
-            sequence = applied[0] as Number;
-            notShown = notShown || applied[2] == true;
-            newRows[LiveLogic.slotKey(entryId, i)] = [sid, applied[1], next[3]];
+            var applied = applyAddedSet(exercise, slot, i, next, addState);
+            notShown = notShown || applied[1] == true;
+            newRows[LiveLogic.slotKey(entryId, i)] = [sid, applied[0], next[3]];
         }
 
         // Align warmups 1-to-1 with warmupSlots so re-merging the same reply stays idempotent.
@@ -1979,13 +1977,13 @@ module LiveMerge {
             var sid = next[0] as String;
             var number = Model.WARMUP_BASE + warmupSlots.size();
             slot["sid"] = sid;
-            var applied = applyAddedSet(exercise, slot, number, next, at, sequence, seen, laps);
-            sequence = applied[0] as Number;
-            notShown = notShown || applied[2] == true;
+            var applied = applyAddedSet(exercise, slot, number, next, addState);
+            notShown = notShown || applied[1] == true;
             warmupSlots.add(slot);
             warmupTargets.add(SessionLogic.copyDictionary(target));
-            newRows[LiveLogic.slotKey(entryId, number)] = [sid, applied[1], next[3]];
+            newRows[LiveLogic.slotKey(entryId, number)] = [sid, applied[0], next[3]];
         }
+        sequence = addState["sequence"] as Number;
         exercise["warmupSlots"] = warmupSlots;
         exercise["warmups"] = warmupTargets;
         if (exercise["askLoad"] == true && hasWeight(slots)) {
@@ -2018,10 +2016,9 @@ module LiveMerge {
     }
 
     // Applies an already-ticked value or typed load to a newly created slot.
-    // Returns [nextSequence, stored text or null, unreadable].
+    // Returns [stored text or null, unreadable] and advances addState["sequence"].
     function applyAddedSet(exercise as Dictionary, slot as Dictionary, number as Number,
-                           next as Array, at as Number, sequence as Number,
-                           seen as Dictionary, laps as Array) as Array {
+                           next as Array, addState as Dictionary) as Array {
         var type = exercise["loadType"] as String;
         var loaded = type.equals("weight") || type.equals("assistance");
         var sid = next[0] as String;
@@ -2030,7 +2027,7 @@ module LiveMerge {
             if (loaded && next[2] != null) {
                 put(slot["draft"], "load100", next[2]);
             }
-            return [sequence, null, false];
+            return [null, false];
         }
         var server = LiveLogic.split(theirs, "|");
         if (!loaded && server.size() > 1) {
@@ -2038,20 +2035,23 @@ module LiveMerge {
             theirs = joined(server);
         }
         if (!representable(server, type)) {
-            return [sequence, null, true];
+            return [null, true];
         }
+        var at = addState["at"] as Number;
+        var sequence = addState["sequence"] as Number;
         var done = {"slot" => number, "sequence" => sequence, "completedAt" => at,
             "updatedAt" => at, "phone" => true};
         setValues(done, type, server);
         slot["completed"] = done;
         applyDraft(exercise, slot);
         var stored = fullText(exercise, done, number >= Model.WARMUP_BASE);
-        seen[sid] = theirs;
+        put(addState["seen"], sid, theirs);
         var lap = SessionLogic.lapPayload(exercise, number);
         if (lap != null) {
-            laps.add([exercise["entryId"], lap]);
+            (addState["laps"] as Array).add([exercise["entryId"], lap]);
         }
-        return [sequence + 1, stored, false];
+        addState["sequence"] = sequence + 1;
+        return [stored, false];
     }
 
     // Puts session's exercises in the reply's order (keeping watch-only exercises behind the one

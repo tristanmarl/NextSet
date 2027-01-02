@@ -234,7 +234,6 @@ module LiveMergeFuzzTests {
             var slots = ex["slots"] as Array;
             var targets = ex["planTargets"] as Array;
             var type = ex["loadType"] as String;
-            var timed = type.equals("timed");
             var loaded = type.equals("weight") || type.equals("assistance");
             var planned = (rec as Array)[1] as Number;
             var allZeroPlan = loaded;
@@ -265,7 +264,7 @@ module LiveMergeFuzzTests {
                     continue;
                 }
                 var target = targets[i < targets.size() ? i : targets.size() - 1] as Dictionary;
-                var api = matchingApiSet(slot, row, target, ex, timed, loaded, allZeroPlan, false);
+                var api = matchingApiSet(slot, row, target, ex, allZeroPlan, false);
                 if (api == null) {
                     return null;
                 }
@@ -285,7 +284,7 @@ module LiveMergeFuzzTests {
                 var planRow = lastServerRow != null && (lastServerRow as Array).size() > 2 ?
                     [row[0], row[1], (lastServerRow as Array)[2]] : row;
                 var api = matchingApiSet(pair[0] as Dictionary, planRow, lastServerTarget, ex,
-                    timed, loaded, allZeroPlan, false);
+                    allZeroPlan, false);
                 if (api == null) {
                     return null;
                 }
@@ -304,8 +303,7 @@ module LiveMergeFuzzTests {
                     Model.sameString(row[1], Liftosaur.LIVE_GONE)) {
                     continue;
                 }
-                var api = matchingApiSet(slot, row, wuTargets[w] as Dictionary, ex, timed,
-                    loaded, false, true);
+                var api = matchingApiSet(slot, row, wuTargets[w] as Dictionary, ex, false, true);
                 if (api == null) {
                     return null;
                 }
@@ -319,8 +317,11 @@ module LiveMergeFuzzTests {
     }
 
     function matchingApiSet(slot as Dictionary, row as Array, target as Dictionary,
-                            ex as Dictionary, timed as Boolean, loaded as Boolean,
-                            allZeroPlan as Boolean, warmup as Boolean) as Dictionary? {
+                            ex as Dictionary, allZeroPlan as Boolean,
+                            warmup as Boolean) as Dictionary? {
+        var type = ex["loadType"] as String;
+        var timed = type.equals("timed");
+        var loaded = type.equals("weight") || type.equals("assistance");
         var unit = ex["loadUnit"];
         var weight = null;
         if (loaded || warmup) {

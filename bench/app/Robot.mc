@@ -1299,12 +1299,11 @@ class BenchRobot {
                     confirmDelete(current, now);
                 }
             }
-        } else if (toLastSet("delete", current, now)) {
-            if (toRow(view.benchRows().size() - 1, current, now) && !guarded(view, now)) {
-                _correction = [view.benchEntry(), view.benchSlot()];
-                tap("start", current, now);
-                phase(2, now);
-            }
+        } else if (toLastSet("delete", current, now) &&
+                toRow(view.benchRows().size() - 1, current, now) && !guarded(view, now)) {
+            _correction = [view.benchEntry(), view.benchSlot()];
+            tap("start", current, now);
+            phase(2, now);
         }
     }
 

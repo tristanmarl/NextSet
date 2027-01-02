@@ -119,11 +119,10 @@ module LiveMergeTests {
         var addedAny = false;
         for (var i = 0; i < (items as Array).size(); i++) {
             var look = (items as Array)[i] as Array;
-            if (look[0] == null && look[2] != null && look[1] != false) {
-                if (collectStep(out, LiveMerge.add(out["session"] as Dictionary,
+            if (look[0] == null && look[2] != null && look[1] != false &&
+                    collectStep(out, LiveMerge.add(out["session"] as Dictionary,
                         out["record"] as Dictionary, look, seen, NOW, cache, null))) {
-                    addedAny = true;
-                }
+                addedAny = true;
             }
         }
         if (recheck && addedAny) {

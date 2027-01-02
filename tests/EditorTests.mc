@@ -210,9 +210,10 @@ module EditorTests {
                 "no set is added at the per-exercise limit");
     }
 
-    // Presses UP (1) / DOWN (-1) from `value` and compares each result.
+    // Presses UP (1) / DOWN (-1) from `value` (also the opening value) and compares each result.
     function walk(logger as Test.Logger, value as Number, directions as Array, expected as Array,
-                  step as Number, unit as String, opened as Number, label as String) as Boolean {
+                  step as Number, unit as String, label as String) as Boolean {
+        var opened = value;
         var ok = true;
         for (var i = 0; i < directions.size(); i++) {
             value = EditorLogic.stepLoad(value, directions[i] as Number, step, 1, unit, opened);
@@ -225,22 +226,22 @@ module EditorTests {
     (:test)
     function testStepLandsOnRoundNumbers(logger as Test.Logger) as Boolean {
         var ok = walk(logger, 10250, [1, 1, -1, -1, -1], [10500, 11000, 10500, 10250, 10000],
-            500, "lb", 10250, "5 lb from 102.5");
+            500, "lb", "5 lb from 102.5");
         ok = walk(logger, 4125, [1, 1, -1, -1, -1], [4250, 4500, 4250, 4125, 4000],
-            250, "kg", 4125, "2.5 kg from 41.25") && ok;
+            250, "kg", "2.5 kg from 41.25") && ok;
         ok = walk(logger, 4125, [-1, 1, 1], [4000, 4125, 4250],
-            250, "kg", 4125, "2.5 kg from 41.25 down first") && ok;
+            250, "kg", "2.5 kg from 41.25 down first") && ok;
         ok = walk(logger, 2250, [1, 1, -1, -1, -1], [2300, 2400, 2300, 2250, 2200],
-            100, "kg", 2250, "1 kg from 22.5") && ok;
+            100, "kg", "1 kg from 22.5") && ok;
         ok = walk(logger, 13500, [1, 1, -1], [14500, 15500, 14500],
-            1000, "lb", 13500, "10 lb from 135") && ok;
+            1000, "lb", "10 lb from 135") && ok;
         ok = walk(logger, 10250, [1, 1, -1, -1, -1], [10500, 11500, 10500, 10250, 10000],
-            1000, "lb", 10250, "10 lb from 102.5") && ok;
-        ok = walk(logger, 6250, [1, 1], [6750, 7250], 500, "kg", 6250, "5 kg from 62.5 stays on 2.5") && ok;
+            1000, "lb", "10 lb from 102.5") && ok;
+        ok = walk(logger, 6250, [1, 1], [6750, 7250], 500, "kg", "5 kg from 62.5 stays on 2.5") && ok;
         // Steps only an old per-exercise override can hold: they must not drift onto 2.5 kg.
         ok = walk(logger, 6000, [1, 1, 1, -1], [6400, 6800, 7200, 6800],
-            400, "kg", 6000, "4 kg from 60") && ok;
-        return walk(logger, 6200, [1, -1, -1], [6400, 6200, 6000], 400, "kg", 6200, "4 kg from 62") && ok;
+            400, "kg", "4 kg from 60") && ok;
+        return walk(logger, 6200, [1, -1, -1], [6400, 6200, 6000], 400, "kg", "4 kg from 62") && ok;
     }
 
     (:test)
@@ -304,7 +305,6 @@ module EditorTests {
     // Overview selection follows entryId across reorders/inserts, and takes the replacement when gone.
     (:test)
     function testOverviewSelectionTracksEntryId(logger as Test.Logger) as Boolean {
-        var list = [{"entryId" => "e1"}, {"entryId" => "e2"}, {"entryId" => "e3"}];
         var moved = [{"entryId" => "e3"}, {"entryId" => "e1"}, {"entryId" => "e2"}];
         var inserted = [{"entryId" => "e4"}, {"entryId" => "e1"}, {"entryId" => "e2"}, {"entryId" => "e3"}];
         var removedMid = [{"entryId" => "e1"}, {"entryId" => "e3"}];
